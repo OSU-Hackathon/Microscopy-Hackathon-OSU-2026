@@ -79,8 +79,10 @@ Our scripts use conda env `mlm3` (`~/Documents/miniconda3/envs/mlm3`, AutoScript
   Send outputs to `~/mlm3/runs`, outside OneDrive.
 - **The machine has about 17 GB of RAM.** An HRTEM frame at 660 kx needs 2–6 GB in the twin, and the start
   script sets `TEM_TWIN_LEAN=1`. Keep at least about 10 GB of disk free.
-- **Camera full well on our twin is 267 e⁻ per native pixel per frame**, not the README's 2500 (from
-  `twin.camlog` limits). Read the limits from `twin.camlog` instead of hard-coding them.
+- **Camera limits:** read them from `twin.camlog` (`limits`). With the app's twin, the camera log reported a full
+  well of 2500 e⁻ per native pixel per frame and a 1e5 e⁻/px/s damage limit. An earlier reading of 267 came from a
+  different state of the headless twin. Imaging with a spread beam (intensity 0.75) peaks at about 35 e⁻/px/s at
+  46 kx, far below the limit.
 
 ### Version gap: the app's bundled twin is older than the challenge expects (solved by the switch)
 
@@ -144,9 +146,68 @@ Image: `zone_axis/runs/probe_seed11_search.png`.
   The hidden value was −28.51 µm. The magnitude is accurate, but **the sign must come from the walk direction**.
   This error also makes the starting defocus −28.5 µm.
 
+**Skeleton build, 2026-12-15.** These are lessons from building the stages, each verified against the twin's ground
+truth (dev scripts in `zone_axis/scripts/dev`).
+
+- **Specimen contrast near focus is tiny.**
+  - At 46–94 kx a 15 nm MgO cube is invisible in focus. It appears at 3–8 µm underfocus as a dark square with a
+    bright fringe.
+  - The lacey support is invisible in focus at 5–23 kx. It appears with tens of µm of defocus.
+  - Most of a lacey or holey field is vacuum. That's why the vendor beam-tilt autofocus refuses ("no specimen
+    contrast") and was unreliable far from focus.
+- **The objective defocus range is about ±30 µm**; larger values are clipped. The height error adds to the objective
+  defocus, so one sign of contrast defocus can cancel the height error. `contrast_defocus()` tries both signs and
+  keeps the one with more structure.
+- **`prepare()` does not reset stage Z.** The hidden eucentric error includes whatever Z the previous run left. On
+  the twin a stage-Z move changes the error 1:1, and the true defocus = objective defocus + eucentric error.
+- **Walk under tilt** (stage `eucentric_height`): 9.5 kx then 23 kx, intensity 0.95, objective defocused for
+  contrast, 0.5 s frames, tilt chosen so the walk is about 1/6 of the field.
+  - Use the image pixel size for the walk length, not the stage calibration: the stage moves the specimen about
+    0.7–0.85× what it reads.
+  - A weak correlation is used only when two measurements in a row agree within 10%.
+  - Result: from −60 to +100 µm, the height ends within ±22 nm in 19–28 s (16 starts, 2 seeds). That alone gives
+    focus within about 25 nm of Scherzer once the objective is set to −61 nm.
+- **Stage calibration** is a 2×2 matrix in physical units (image m per stage m), so it works for any frame size.
+  Higher magnifications reuse the 94 kx matrix, because the rotation hardly changes and extra moves would disturb
+  the centring.
+  - A bug fixed on the way: pixel units from 512 px calibration frames applied to 1024 px search frames.
+- **Particle detection:**
+  - 46/94 kx: dark compact blobs, background flattened over at least 80 nm. Against `twin.classmap` labels
+    (12 positions, 134 particles) it found 125. The top pick (`pick_particle`, ≥5 nm) was a particle in 23/23 frames.
+  - At 200–330 kx a cube shows mainly as an outline of fringes, so these use `mode="energy"`: local high-pass power
+    averaged over a third of the particle size.
+- **The twin's ground truth** for development:
+  - `twin.mtruth` → `last.objects.particles` lists position, size, orientation matrix and beam direction [uvw].
+  - `twin.classmap=<n>` is a per-pixel label map (unlit, hole, film, particle, grid) aligned with the frame.
+  - **MgO cubes lie flat: their beam direction is close to [001]**, so their nearest zone axis is mostly a matter
+    of undoing the stage tilt.
+
 ## 5. Strategy: a sequential pipeline
 
 Each stage is one function with a "done" check. During development, verify each stage against ground truth.
+
+**Status (2026-12-15):** `zone_axis/solution.py` (library `zone_axis/zalib`) runs stages 0, 2, 3 and 7 end to end.
+
+Official test, MgO_small_cubes, atoms on:
+
+| Seed | Found (centre offset) | Focus factor | Camera | Misorientation | Time |
+|---|---|---|---|---|---|
+| 2026 | yes (0.04) | 0.97 | 1.0 | 56 mrad | 36 s |
+| 7 | yes (0.06) | 0.86 | 1.0 | 117 mrad | 40 s |
+| 42 | yes (0.03) | 0.76 | 1.0 | 68 mrad | 34 s |
+| 3 | yes (0.03) | 0.84 | 1.0 | 126 mrad | 44 s |
+
+The score is still 0, because the misorientation (the stage tilt, all [001]) is beyond 10 mrad: stages 5–6 are next.
+
+Other specimens (fast mode, seed 2026):
+- found: Au, MgO on lacey, MgO/Au/ZnO powder;
+- not found: FeOx core-shell, nanotubes, ZnO needles, Ag prisms;
+- height failed on Au_on_holey_carbon (focus 15 µm off).
+
+Run: `source zone_axis/env.sh && $PY zone_axis/dev_run.py --sample MgO_small_cubes --seed 11 [--fast]`, which
+prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY -m mlm3.zone_axis
+../zone_axis/solution.py --samples MgO_small_cubes --seed 2026 --port $TWIN_PORT --out ~/mlm3/runs/<name>`.
+
 
 | # | Stage | Method | Done when |
 |---|---|---|---|
@@ -187,7 +248,10 @@ Josh/
 
 - Index the diffraction pattern directly, or tilt-scan for maximum pattern symmetry? Possibly both, as coarse and
   fine steps.
-- Which particle-detection settings hold across all 8 specimens?
+- Which particle-detection settings hold across all 8 specimens? Size and shape priors per specimen: needles,
+  tubes and 60 nm prisms fail the current size and aspect limits.
+- Why does the height stage fail on Au_on_holey_carbon (holey film: large holes, little edge)?
+- Stage 1 (beam centring) is not implemented. Prepare's beam was usable at 9.5–330 kx with intensity 0.75–0.95.
 
 ## Log
 
@@ -206,3 +270,6 @@ Josh/
     15 s.
   - Switched the app's twin to the clone (`app_twin_source.sh clone`). The originals are kept as
     `twin.bundled` / `emtwin.bundled`. `env.sh` now defaults to the app twin on 7524.
+  - Built the end-to-end skeleton (stages 0, 2, 3, 7) in `zone_axis/solution.py` + `zone_axis/zalib`, with the
+    development runner `zone_axis/dev_run.py` and dev checks in `zone_axis/scripts/dev`. MgO_small_cubes: found
+    and focus on 4/4 seeds, score 0 until the zone-axis stages exist.

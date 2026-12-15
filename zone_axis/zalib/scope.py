@@ -1,0 +1,165 @@
+"""Thin wrapper around the AutoScript TemMicroscopeClient: magnification, safe BM-Ceta frames, stage moves without
+backlash, logging. Vendor AutoScript calls only (no twin.* ground truth): usable inside a solution's run()."""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+
+import numpy as np
+from autoscript_tem_microscope_client.enumerations import CameraType, ProjectorMode
+from autoscript_tem_microscope_client.structures import StagePosition
+
+# BM-Ceta limits (challenge README; the twin's camlog reports the same): electrons per native pixel and frame, and
+# electrons per native pixel and second
+FULL_WELL = 2500.0
+DAMAGE_RATE = 1e5
+NATIVE_PX = 4096
+SAFE_INTENSITY_MIN = 0.55      # imaging guard: stay well above crossover (~0.45-0.48 on the twin) unless told otherwise
+
+# Stage moves: the last approach to every target is in +x / +y (and +alpha / +beta), so the goniometer's backlash
+# (7-17 nm in x/y, 0.02-0.08 deg in tilt when the direction reverses) does not shift the final position.
+XY_PRELOAD = 60e-9             # m, approach distance
+TILT_PRELOAD = math.radians(0.3)
+
+
+@dataclass
+class Frame:
+    data: np.ndarray           # float64 counts
+    px: float                  # m per pixel at the specimen
+    mag: float                 # nominal magnification
+    exposure: float
+
+
+class Scope:
+    def __init__(self, m, log=print):
+        self.m = m
+        self.log_fn = log
+        self.t0 = time.time()
+        self.mags = sorted(m.optics.magnification.available_values, key=lambda v: v.nominal)
+        self.n_frames = 0
+        self.history: list[dict] = []
+
+    # ---------------------------------------------------------------- bookkeeping
+    def log(self, msg, **kv):
+        t = time.time() - self.t0
+        self.history.append(dict(t=round(t, 1), msg=msg, **{k: _plain(v) for k, v in kv.items()}))
+        extra = " ".join("%s=%s" % (k, _fmt(v)) for k, v in kv.items())
+        self.log_fn("[%6.1fs] %s %s" % (t, msg, extra))
+
+    # ---------------------------------------------------------------- optics
+    def set_mag(self, nominal: float) -> float:
+        v = min(self.mags, key=lambda v: abs(math.log(v.nominal / nominal)))
+        if self.m.optics.magnification.value.nominal != v.nominal:
+            self.m.optics.magnification.value = v
+        return v.nominal
+
+    @property
+    def mag(self) -> float:
+        return self.m.optics.magnification.value.nominal
+
+    @property
+    def defocus(self) -> float:
+        return self.m.optics.focusing.tem.defocus
+
+    @defocus.setter
+    def defocus(self, v: float):
+        self.m.optics.focusing.tem.defocus = float(v)
+
+    def scherzer(self) -> float:
+        """Scherzer defocus (m, negative = underfocus) from Cs and the high tension in the last frame's metadata."""
+        cs = getattr(self, "_cs", None) or 1.3e-3
+        ht = getattr(self, "_ht", None) or 300e3
+        return -1.2 * math.sqrt(cs * wavelength(ht))
+
+    def ensure_imaging(self):
+        if self.m.optics.projector_mode != ProjectorMode.IMAGING:
+            self.m.optics.projector_mode = ProjectorMode.IMAGING
+
+    # ---------------------------------------------------------------- camera
+    def acquire(self, size=512, exposure=0.2, check=True) -> Frame:
+        """A BM-Ceta frame, guarded: imaging mode with a spread beam only (the converged beam and diffraction need
+        the Flucam / screen-current estimate first, see dose_rate_estimate)."""
+        if check:
+            mode = self.m.optics.projector_mode
+            inten = self.m.optics.intensity
+            if mode != ProjectorMode.IMAGING or inten < SAFE_INTENSITY_MIN:
+                raise RuntimeError("acquire guard: BM-Ceta frame refused (mode %s, intensity %.3f); "
+                                   "use the Flucam or a dose estimate first" % (mode, inten))
+        img = self.m.acquisition.acquire_camera_image(CameraType.BM_CETA, int(size), float(exposure))
+        self.n_frames += 1
+        md = img.metadata
+        try:
+            self._cs = float(md.optics.spherical_aberration) or None
+            self._ht = float(md.optics.acceleration_voltage) or None
+        except Exception:
+            pass
+        px = float(md.binary_result.pixel_size.x)
+        return Frame(np.asarray(img.data, dtype=np.float64), px, self.mag, exposure)
+
+    def flucam(self, size=512, exposure=0.05):
+        """Fluorescent-screen camera: safe for any beam."""
+        img = self.m.acquisition.acquire_camera_image(CameraType.FLUCAM, int(size), float(exposure))
+        return np.asarray(img.data, dtype=np.float64)
+
+    # ---------------------------------------------------------------- stage
+    @property
+    def pos(self):
+        return self.m.specimen.stage.position
+
+    def move_xy(self, x: float, y: float):
+        """Absolute x/y move whose last approach is in +x and +y (no backlash at the target)."""
+        p = self.pos
+        if x < p.x or y < p.y:
+            self.m.specimen.stage.absolute_move(StagePosition(x=min(x, p.x) - XY_PRELOAD, y=min(y, p.y) - XY_PRELOAD))
+        self.m.specimen.stage.absolute_move(StagePosition(x=x, y=y))
+
+    def move_xy_rel(self, dx: float, dy: float):
+        p = self.pos
+        self.move_xy(p.x + dx, p.y + dy)
+
+    def move_z(self, z: float):
+        self.m.specimen.stage.absolute_move(StagePosition(z=z))
+
+    def tilt_to(self, a: float | None = None, b: float | None = None):
+        """Absolute tilt (rad) whose last approach is in +alpha / +beta."""
+        p = self.pos
+        pre = {}
+        if a is not None and a < p.a:
+            pre["a"] = a - TILT_PRELOAD
+        if b is not None and b < p.b:
+            pre["b"] = b - TILT_PRELOAD
+        if pre:
+            self.m.specimen.stage.absolute_move(StagePosition(**pre))
+        tgt = {}
+        if a is not None:
+            tgt["a"] = a
+        if b is not None:
+            tgt["b"] = b
+        if tgt:
+            self.m.specimen.stage.absolute_move(StagePosition(**tgt))
+
+
+def wavelength(ht: float) -> float:
+    """Relativistic electron wavelength (m) for an accelerating voltage ht (V)."""
+    h, m0, e, c = 6.62607015e-34, 9.1093837015e-31, 1.602176634e-19, 299792458.0
+    return h / math.sqrt(2 * m0 * e * ht * (1 + e * ht / (2 * m0 * c * c)))
+
+
+def _plain(v):
+    """JSON-friendly copy of a log value."""
+    if isinstance(v, np.ndarray):
+        return [float(x) for x in v.ravel()]
+    if isinstance(v, (np.floating, np.integer)):
+        return float(v)
+    if isinstance(v, (tuple, list)):
+        return [_plain(x) for x in v]
+    return v
+
+
+def _fmt(v):
+    if isinstance(v, float):
+        return "%.4g" % v
+    if isinstance(v, (tuple, list, np.ndarray)):
+        return "(" + ", ".join(_fmt(float(x)) if isinstance(x, (float, np.floating)) else str(x) for x in v) + ")"
+    return str(v)

@@ -1,0 +1,342 @@
+"""Pipeline stages for challenge 3.11 (see docs/zone_axis_plan.md, section 5). Vendor AutoScript calls only.
+
+Implemented: 0 safe start, 2 eucentric height (walk under alpha tilt at 9.5 and 23 kx, objective defocused for
+contrast), 3 particle search (46 kx) and centring (94, 200, 330 kx), 7 HRTEM at Scherzer.
+Not yet: 1 beam/condenser alignment, 5 orientation from nano-beam diffraction, 6 tilt to the zone axis.
+autofocus() (vendor beam-tilt autofocus) is kept but unused: on the twin it refuses fields with little contrast
+(holes of lacey/holey carbon) and was unreliable far from focus.
+"""
+from __future__ import annotations
+
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+from autoscript_tem_microscope_client.enumerations import CameraType, FocusMethod
+from autoscript_tem_microscope_client.structures import RunBeamTiltAutoFocusSettings
+
+from .imaging import find_particles, lit_fraction, shift
+from .scope import Scope
+
+# Sign of the height from the walk: z_above_axis = WALK_SIGN * (walk along stage y) / sin(d_alpha).
+# Measured on the twin (2026-12-15, seed 11): a +1 deg alpha tilt walked the image by about -530 nm along stage y
+# for a specimen 28.5 um BELOW the eucentric height (metrics eucentricZ_um = -28.5). The sign is verified at run
+# time (the second measurement must be smaller), so a wrong constant costs one iteration, not the run.
+WALK_SIGN = +1.0
+
+
+# ---------------------------------------------------------------- 0 safe start
+def safe_start(sc: Scope):
+    """Imaging mode, screen up, beam stop out, beam spread well above crossover, objective at eucentric focus."""
+    m = sc.m
+    sc.ensure_imaging()
+    try:
+        m.optics.beam_stopper.retract()
+    except Exception:
+        pass
+    try:
+        m.detectors.screen.retract()
+    except Exception:
+        pass
+    if m.optics.intensity < 0.7:
+        m.optics.intensity = 0.75
+    sc.defocus = 0.0
+    m.optics.unblank()
+    sc.log("safe start", intensity=m.optics.intensity, spot=m.optics.spot_size_index)
+
+
+# ---------------------------------------------------------------- stage -> image calibration
+OBJ_DF_LIMIT = 29e-6          # the twin's objective defocus range is about +-30 um (larger values are clipped)
+
+
+def structure(a: np.ndarray) -> float:
+    """Specimen contrast in a frame: std of the flattened, lightly smoothed image (noise is the same for frames of
+    equal dose, so this compares settings)."""
+    from scipy import ndimage as ndi
+    from .imaging import flatten
+    return float(ndi.gaussian_filter(flatten(a), 1.5).std())
+
+
+def default_contrast_df(mag: float) -> float:
+    """Objective defocus for contrast: the full range (28 um) up to 23 kx, smaller above (2 um at 330 kx)."""
+    return float(np.clip(28e-6 * 23000 / mag, 0.5e-6, 28e-6))
+
+
+def contrast_defocus(sc: Scope, base=0.0, amount=None) -> float:
+    """Set the objective defocus (base +- amount) that shows the most specimen contrast and return it. In focus a
+    thin support is nearly invisible; Fresnel contrast appears with defocus, and the height error adds to the
+    objective defocus, so one sign can cancel it. amount: default_contrast_df(magnification)."""
+    if amount is None:
+        amount = default_contrast_df(sc.mag)
+    best = (-1.0, base)
+    for s in (-1.0, 1.0):
+        df = float(np.clip(base + s * amount, -OBJ_DF_LIMIT, OBJ_DF_LIMIT))
+        sc.defocus = df
+        v = structure(sc.acquire(256, 0.1).data)
+        if v > best[0]:
+            best = (v, df)
+    sc.defocus = best[1]
+    return best[1]
+
+
+def calibrate_stage(sc: Scope, step=150e-9, size=512, exposure=0.5):
+    """2x2 matrix M (dimensionless: image metres per stage metre) with image displacement [rows, cols] (in metres at
+    the specimen, i.e. pixels x pixel size) = M @ [stage dx, stage dy], at the current magnification, and the weaker
+    of the two correlation qualities. Independent of the frame size used later. Two forward moves (+x, then +y), so no
+    backlash enters."""
+    p = sc.pos
+    sc.move_xy(p.x, p.y)                     # approach the start from -x/-y
+    f0 = sc.acquire(size, exposure)
+    sc.move_xy(p.x + step, p.y)
+    f1 = sc.acquire(size, exposure)
+    sc.move_xy(p.x + step, p.y + step)
+    f2 = sc.acquire(size, exposure)
+    dx, qx = shift(f0.data, f1.data)
+    dy, qy = shift(f1.data, f2.data)
+    M = np.column_stack([dx, dy]) * f0.px / step
+    sc.move_xy(p.x, p.y)
+    sc.log("stage calibration", mag=sc.mag, px_nm=f0.px * 1e9, x_moves_px=dx, y_moves_px=dy, q=(qx, qy),
+           scale=float(np.sqrt(abs(np.linalg.det(M)))), obj_df_um=sc.defocus * 1e6)
+    return M, min(qx, qy)
+
+
+class Calib:
+    """Stage calibration matrices per magnification, measured once per run (with contrast-giving defocus; a weak
+    calibration is repeated)."""
+
+    def __init__(self, sc: Scope, q_min=12.0):
+        self.sc = sc
+        self.q_min = q_min
+        self.M: dict[float, tuple[np.ndarray, float]] = {}
+
+    def get(self, size=512, reuse_above=94000) -> np.ndarray:
+        """Above reuse_above, the calibration of the highest calibrated magnification at or below it is reused
+        (M is in physical units; the image rotation hardly changes from 46 to 330 kx on the twin), so no extra
+        stage moves disturb a centred particle."""
+        sc, mag = self.sc, self.sc.mag
+        if mag in self.M and self.M[mag][1] >= self.q_min:
+            return self.M[mag][0]
+        if mag > reuse_above:
+            lower = [k for k, v in self.M.items() if k <= reuse_above and v[1] >= self.q_min]
+            if lower:
+                return self.M[max(lower)][0]
+        df0 = sc.defocus
+        try:
+            best = None
+            for attempt in range(2):
+                a0 = default_contrast_df(mag)
+                contrast_defocus(sc, base=0.0, amount=a0 if attempt == 0 else 0.4 * a0)
+                M, q = calibrate_stage(sc, step=_step_for(sc), size=size)
+                if best is None or q > best[1]:
+                    best = (M, q)
+                if q >= self.q_min:
+                    break
+            self.M[mag] = best
+            if best[1] < self.q_min:
+                sc.log("stage calibration weak", mag=mag, q=best[1])
+            return best[0]
+        finally:
+            sc.defocus = df0
+
+
+def _step_for(sc: Scope) -> float:
+    """A stage step of about 15% of the field (512 px frames)."""
+    f = sc.acquire(256, 0.05)
+    return float(np.clip(0.15 * 256 * f.px, 20e-9, 2e-6))
+
+
+# ---------------------------------------------------------------- 2 coarse eucentric height
+def measure_walk(sc: Scope, M: np.ndarray, d_alpha_deg: float, size=512, exposure=0.2):
+    """Tilt alpha by +d_alpha and back. Returns (height above the tilt axis in m, walk in image nm, quality).
+    The walk's length comes from the image pixel size (specimen nm); only its direction is taken from the stage
+    calibration M (the component along the image direction of +stage y, perpendicular to the alpha axis)."""
+    a0 = sc.pos.a
+    f0 = sc.acquire(size, exposure)
+    sc.tilt_to(a=a0 + math.radians(d_alpha_deg))
+    f1 = sc.acquire(size, exposure)
+    sc.tilt_to(a=a0)
+    d_img, q = shift(f0.data, f1.data)
+    uy = M[:, 1] / np.linalg.norm(M[:, 1])
+    along = float(d_img @ uy) * f0.px
+    z = WALK_SIGN * along / math.sin(math.radians(d_alpha_deg))
+    return z, d_img * f0.px, q
+
+
+HEIGHT_INTENSITY = 0.95       # beam spread over the whole field at 9.5-23 kx
+HEIGHT_EXPOSURE = 0.5         # s; more counts help on supports with little contrast
+
+
+def eucentric_height(sc: Scope, cal: Calib, schedule=((9500, 30e-6), (23000, 0.3e-6)), max_iter=12, q_min=12.0,
+                     q_weak=6.0):
+    """Bring the specimen to the eucentric height from the walk under alpha tilt, applied with stage Z
+    (z_new = z - estimate; on the twin a stage-Z move changes the height 1:1).
+
+    The objective is defocused for contrast while measuring (contrast_defocus: in focus the support is nearly
+    invisible). Objective defocus does not move the specimen, so the walk still measures only the height.
+    schedule: (magnification, tolerance) steps, coarse to fine. The tilt grows as the height shrinks so the walk stays
+    about 1/6 of the field (0.25-3 deg). A weak correlation (q < q_min) is applied only when the next measurement
+    with the same tilt agrees within 10% (supports with little contrast give consistent but weak peaks); otherwise
+    the defocus is chosen again and the tilt increased. Returns the last height estimate (m), or None."""
+    inten0, df0 = sc.m.optics.intensity, sc.defocus
+    sc.m.optics.intensity = HEIGHT_INTENSITY
+    est, last = 100e-6, None
+    it = 0
+    try:
+        for mag, tol in schedule:
+            sc.set_mag(mag)
+            sc.defocus = 0.0
+            M = cal.get()
+            field = 512 * sc.acquire(256, 0.05).px * 2
+            contrast_defocus(sc)
+            weak, prev = 0, None
+            while it < max_iter:
+                it += 1
+                dA = float(np.clip(math.degrees(math.asin(min(1.0, field / 6 / max(abs(est), 1e-8)))), 0.25, 3.0))
+                z, w, q = measure_walk(sc, M, dA, exposure=HEIGHT_EXPOSURE)
+                sc.log("walk", mag=mag, d_alpha=round(dA, 2), walk_nm=w * 1e9, z_um=z * 1e6, q=q,
+                       obj_df_um=sc.defocus * 1e6)
+                ok = q >= q_min
+                if not ok and q >= q_weak and prev is not None and prev[1] == dA and \
+                        abs(z - prev[0]) < max(0.15e-6, 0.1 * abs(z)):
+                    z, ok = 0.5 * (z + prev[0]), True          # two weak but agreeing measurements: accept
+                    sc.log("walk: two weak estimates agree", z_um=z * 1e6)
+                if not ok:
+                    prev = (z, dA) if q >= q_weak else None
+                    weak += 1
+                    if weak % 3 == 2:
+                        contrast_defocus(sc)                  # the height changed: choose the defocus again
+                    elif weak % 3 == 0:
+                        est = abs(est) / 4                     # walk too small to see: larger tilt next time
+                    if dA >= 3.0 and weak >= 5:
+                        break
+                    continue
+                prev = None
+                last = z
+                sc.move_z(sc.pos.z - z)                       # a good estimate is always applied
+                est = z
+                if abs(z) < tol:
+                    break                                     # good enough at this magnification: refine at the next
+                if abs(z) > 3e-6:
+                    contrast_defocus(sc)                      # a large move changes the total defocus
+        sc.log("eucentric height", stage_z_um=sc.pos.z * 1e6, last_estimate_um=None if last is None else last * 1e6)
+        return last
+    finally:
+        sc.m.optics.intensity = inten0
+        sc.defocus = df0
+
+
+# ---------------------------------------------------------------- 4 fine height / focus (beam-tilt autofocus)
+def autofocus(sc: Scope, stage_z=True, size=512, exposure=1.0, max_change=20e-6) -> float | None:
+    """Vendor beam-tilt autofocus. stage_z=True moves the stage height (eucentric focus, objective at defocus 0)."""
+    s = RunBeamTiltAutoFocusSettings(camera_detector=CameraType.BM_CETA, size=size, exposure_time=exposure,
+                                     focus_method=FocusMethod.STAGE_Z if stage_z else FocusMethod.OBJECTIVE_LENS,
+                                     maximum_iterations=6, maximum_focus_change=max_change)
+    try:
+        r = sc.m.auto_functions.run_beam_tilt_auto_focus(s)
+    except Exception as ex:
+        sc.log("autofocus failed", err=str(ex)[:120])
+        return None
+    df = getattr(r, "defocus", None)
+    sc.log("autofocus", stage_z=stage_z, mag=sc.mag, last_measured_nm=(df or 0) * 1e9, stage_z_um=sc.pos.z * 1e6)
+    return df
+
+
+# ---------------------------------------------------------------- 3 particle search and centring
+def pick_particle(blobs, n, px_nm, dmin_nm=5.0, dmax_nm=60.0, edge=0.1):
+    """The best compact, isolated blob of a plausible size, not at the frame edge, preferring the centre."""
+    best, best_s = None, -np.inf
+    for b in blobs:
+        d_nm = b.size_px * px_nm
+        if not (dmin_nm <= d_nm <= dmax_nm):
+            continue
+        if min(b.row, b.col, n - b.row, n - b.col) < edge * n:
+            continue
+        iso = min(b.isolation_px / max(b.size_px, 1.0), 6.0)
+        r = math.hypot(b.row - n / 2, b.col - n / 2) / n
+        s = b.contrast * b.compact * (0.5 + iso / 6.0) * (1.2 - r)
+        if s > best_s:
+            best, best_s = b, s
+    return best
+
+
+def center_blob(sc: Scope, M: np.ndarray, b, n: int, px: float):
+    """Stage move that brings blob b (pixel position in an n x n frame of pixel size px) to the field centre."""
+    d_img = np.array([n / 2 - b.row, n / 2 - b.col]) * px
+    d_stage = np.linalg.solve(M, d_img)
+    sc.move_xy_rel(*d_stage)
+    return d_stage
+
+
+def particle_defocus(mag: float) -> float:
+    """Underfocus that makes small particles visible (Fresnel contrast; near focus a 15 nm MgO cube is invisible at
+    46-94 kx on the twin): -5 um at 46 kx, scaling ~1/mag, at least -0.8 um."""
+    return -float(np.clip(5e-6 * 46000 / mag, 0.8e-6, 8e-6))
+
+
+def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=None, max_tiles=9, exposure=0.5):
+    """Look for a particle in the field, then in a square spiral of neighbouring fields. Returns the blob found."""
+    sc.set_mag(mag)
+    M = cal.get()
+    df0 = sc.defocus
+    sc.defocus = df0 + (particle_defocus(mag) if search_defocus is None else search_defocus)
+    spiral = [(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+    p0 = sc.pos
+    try:
+        for k, (i, j) in enumerate(spiral[:max_tiles]):
+            if k:
+                f = sc.acquire(256, 0.05)
+                step = 0.8 * 256 * f.px
+                sc.move_xy(p0.x + i * step, p0.y + j * step)
+            f = sc.acquire(size, exposure)
+            lf = lit_fraction(f.data)
+            blobs = find_particles(f.data, f.px * 1e9)
+            b = pick_particle(blobs, f.data.shape[0], f.px * 1e9)
+            sc.log("search tile", tile=(i, j), lit=lf, blobs=len(blobs),
+                   pick=None if b is None else (round(b.row), round(b.col), round(b.size_px * f.px * 1e9, 1), round(b.contrast, 1)))
+            if b is not None:
+                center_blob(sc, M, b, f.data.shape[0], f.px)
+                return b, f
+    finally:
+        sc.defocus = df0
+    return None, None
+
+
+def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=None, max_r_frac=0.3):
+    """At magnification mag: find the particle nearest the centre again and centre it."""
+    sc.set_mag(mag)
+    M = cal.get(size)
+    df0 = sc.defocus
+    sc.defocus = df0 + (particle_defocus(mag) if search_defocus is None else search_defocus)
+    try:
+        f = sc.acquire(size, exposure)
+        n = f.data.shape[0]
+        mode = "energy" if mag >= 150000 else "dark"
+        blobs = [b for b in find_particles(f.data, f.px * 1e9, dmin_nm=3.0, dmax_nm=120.0, mode=mode)
+                 if math.hypot(b.row - n / 2, b.col - n / 2) < max_r_frac * n and b.size_px * f.px * 1e9 >= 5.0]
+        if not blobs:
+            sc.log("recenter: nothing near the centre", mag=mag)
+            return False
+        b = min(blobs, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5)
+        d = center_blob(sc, M, b, n, f.px)
+        sc.log("recenter", mag=mag, off_px=(round(b.row - n / 2, 1), round(b.col - n / 2, 1)),
+               size_nm=round(b.size_px * f.px * 1e9, 1), moved_nm=d * 1e9)
+        return True
+    finally:
+        sc.defocus = df0
+
+
+# ---------------------------------------------------------------- 7 HRTEM
+def hrtem(sc: Scope, out_dir: str, sample: str, mag=660000, size=1024, exposure=0.5, tag="final"):
+    """HRTEM frame at Scherzer defocus (objective set relative to eucentric focus, which autofocus set to 0)."""
+    sc.set_mag(mag)
+    sc.ensure_imaging()
+    sc.defocus = sc.scherzer()
+    t = time.time()
+    f = sc.acquire(size, exposure)
+    p = sc.pos
+    path = Path(out_dir) / ("%s_%s_a%.2f_b%.2f_%d.npy" % (sample, tag, math.degrees(p.a), math.degrees(p.b),
+                                                          int(time.time())))
+    np.save(path, f.data.astype(np.float32))
+    sc.log("hrtem", mag=sc.mag, defocus_nm=sc.defocus * 1e9, px_nm=f.px * 1e9, secs=time.time() - t, path=path.name)
+    return str(path), f
