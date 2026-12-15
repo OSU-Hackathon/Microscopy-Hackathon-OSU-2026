@@ -302,8 +302,9 @@ def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=
     return None, None
 
 
-def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=None, max_r_frac=0.3):
-    """At magnification mag: find the particle nearest the centre again and centre it."""
+def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=None, max_r_frac=0.3, tol=0.0):
+    """At magnification mag: find the particle nearest the centre again and centre it (no move when it is within tol
+    of the field from the centre). Returns True (within tol), its offset before the move (field fraction), or False."""
     sc.set_mag(mag)
     M = cal.get(size)
     df0 = sc.defocus
@@ -318,12 +319,51 @@ def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=
             sc.log("recenter: nothing near the centre", mag=mag)
             return False
         b = min(blobs, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5)
-        d = center_blob(sc, M, b, n, f.px)
+        off = math.hypot(b.row - n / 2, b.col - n / 2) / n
         sc.log("recenter", mag=mag, off_px=(round(b.row - n / 2, 1), round(b.col - n / 2, 1)),
-               size_nm=round(b.size_px * f.px * 1e9, 1), moved_nm=d * 1e9)
-        return True
+               size_nm=round(b.size_px * f.px * 1e9, 1), off_field=round(off, 3))
+        # the residual offset (m, camera frame: +col, +row) for anything that aims at the particle (nano-beam)
+        sc.particle_off_m = ((b.col - n / 2) * f.px, (b.row - n / 2) * f.px)
+        if off < tol:
+            return True
+        sc.particle_off_m = None
+        center_blob(sc, M, b, n, f.px)
+        return off
     finally:
         sc.defocus = df0
+
+
+def recenter_fine(sc: Scope, cal: Calib, mag=330000, tol=0.03, max_iter=3, accept=0.2):
+    """Repeat the centring at mag until the particle is within tol of the field from the centre. Stage moves of
+    ~10 nm are not reliable at this magnification, so the last look only measures: a particle within accept is
+    taken as found, its residual offset kept in sc.particle_off_m (the nano-beam aims at it)."""
+    for i in range(max_iter):
+        last = i == max_iter - 1
+        r = recenter(sc, cal, mag, tol=accept if last else tol)
+        if r is True or r is False:
+            return r
+        if r > 0.3:                                    # lost it
+            return False
+    return False
+
+
+def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), final_mag=330000, tol=0.03):
+    """Stage 3: search (46 kx), centre at increasing magnification, finish within tol of the field at final_mag.
+    When the particle is lost on the way, move about a 46 kx field away and search again."""
+    for k in range(attempts):
+        b, f = search_particle(sc, cal)
+        if b is None:
+            return False
+        for mg in mags:                                # an intermediate miss is not fatal: the next one looks again
+            recenter(sc, cal, mg)
+        ok = recenter_fine(sc, cal, final_mag, tol=tol) is True
+        if ok:
+            return True
+        sc.log("particle lost while centring; searching elsewhere", attempt=k)
+        sc.set_mag(46000)
+        f = sc.acquire(256, 0.05)
+        sc.move_xy_rel(0.6 * 256 * f.px, 0.0)
+    return False
 
 
 # ---------------------------------------------------------------- 7 HRTEM

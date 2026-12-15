@@ -182,27 +182,122 @@ truth (dev scripts in `zone_axis/scripts/dev`).
   - **MgO cubes lie flat: their beam direction is close to [001]**, so their nearest zone axis is mostly a matter
     of undoing the stage tilt.
 
+**Orientation and zone-axis build, 2026-12-15.** Stages 5–6 are in `zalib/diffraction.py` (pattern analysis) and
+`zalib/nanobeam.py` (beam, camera and tilt loop). Each finding below was checked against ground truth (dev scripts
+`zone_axis/scripts/dev/nbtest.py`; exploration scripts in `~/mlm3/runs/explore`).
+
+- **Diffraction calibration.** In diffraction the frame `pixel_size` is in 1/m: angle per px = pixel_size × λ
+  (λ = 1.9687 pm at 300 kV).
+  - The twin renders reflections only up to |g| = 12 nm⁻¹, which is 23.6 mrad at 300 kV.
+  - So CL 460 mm (43.5 mrad across) shows the whole zero-order zone. For MgO [001] that is 200/220/400/420, 9.3–21 mrad.
+- **The spot lattice's origin is offset from the central beam by τ**, the beam tilt off the objective axis (twin
+  `fullsim.tilt_mrad`; seed 11: (−1.77, +2.66) mrad).
+  - The lattice fit measures τ to about 0.02 mrad. The excitation error also uses τ.
+  - **Model:** s·λ = −((τ − c)·φ + |φ|²/2), where c is the crystal's zone-axis tilt from the optic axis and φ is
+    measured from the lattice origin.
+  - `fit_joint` fits t = τ − c and gives c = τ − t. No indexing or structure is needed.
+- **One pattern cannot give the tilt far from the zone axis.** At 20–100 mrad the Laue circle is much larger than
+  the 21 mrad of rendered spots: the excited band looks like a straight line through the origin, and its width trades
+  off against the unknown thickness.
+  - **Fix:** fit several patterns jointly at known stage offsets, with c_k = c₀ + stage_to_c(Δα, Δβ).
+  - Twin geometry: +α moves c along −y and +β along +x, both 17.45 mrad/°. The pattern frame is aligned with the
+    stage axes.
+  - Five patterns (base, ±d in α and β) work. Near the zone axis the single-pattern estimates follow the truth
+    (x gain ≈ 1, y gain ≈ 0.5), and iterating converges.
+- **Harness quirk:** `zone_misorientation` does not normalise the beam vector, and the truth `R` is slightly
+  non-orthonormal (det 0.9999976). That adds a floor of about 2.5 mrad for some particles: the scorer said 2.55 where
+  the true angle was 0.35 mrad. Nothing can be done about it from our side. (The challenge organisers may want to know.)
+- **Nano-beam on the twin** (all from the Flucam, which images the beam through the specimen):
+  - The column starts with a large C2 astigmatism (seed 11: 0.56). The smallest beam is then a ~500 nm circle
+    between two line foci. The beam is also about 2 µm off centre (beam shift and C2-aperture walk).
+  - `AutoAligner` steps `beam`, `c2stig`, `pivot` and `rot` all failed from this state (160 s). Our own procedure
+    works instead:
+    1. 11.5 kx crossover sweep, keeping the beam centred.
+    2. Stigmate at crossover (smallest major radius).
+    3. Stigmate again for a round beam at crossover + 0.004.
+    4. Step up in intensity by 0.0002 to a 20 nm radius.
+    - Result: C2 astigmatism 0.002, beam 20 × 16 nm, about 80 s.
+  - The intensity walk is about 6.3 µm per intensity unit. Near crossover the radius grows about 26 nm per 0.001.
+  - A small beam's centroid on the Flucam moves by a few px with whatever lies under it. Calibration steps must be
+    50–90 px; centring is best-effort.
+  - **Thermal drift after magnification changes moves the specimen by 20–40 nm.** After converging (five
+    magnification changes) and after each tilt over 0.4°, `relocate()` restores the spread beam, recentres the
+    particle with the stage at 330 kx, then re-centres the nano-beam.
+  - Beam tilt moves the beam by about 100 nm per mrad (pivot-point error). So nulling τ by calibrating the beam tilt
+    knocks the beam off the particle. It is not needed (see above) and is off by default.
+  - `za.prepare` resets beam shift, spot size and intensity, but **not** beam tilt or the stigmators. Dev scripts
+    zero those first.
+- **Camera:** spot 9 gives about 0.093 nA. At CL 460 the central-disc rate is about 4.5e4 e/native px/s (45% of the
+  damage rate). Four frames of 0.028 s each reach 0.43 of the full well. Every run so far: 0 over-exposed, 0 damage.
+- **Zero-tilt prior:** the harness mounts the specimen 2–6° off axis, and flat-lying faceted particles have a
+  low-index zone near the film normal. Tilting to α = β = 0 first brings MgO cubes within 10–40 mrad, where the
+  joint fit is reliable.
+
+**Column alignment (stage 1), 2026-12-15.** Code: `zalib/align.py`; dev test with ground truth:
+`zone_axis/scripts/dev/aligntest.py`. Until now the pipeline corrected only the eucentric height and (late) the
+condenser astigmatism and worked around the rest.
+
+- **The screen current is the fast instrument.** One reading takes about 2 ms; a Flucam frame takes 0.5–1.2 s on
+  the twin whatever the exposure. Stage 1 therefore uses the screen current for almost everything.
+- **Gun tilt:** the current is a Gaussian in gun tilt, so ln I is a parabola along each axis. Five readings (centre,
+  ±h in x and y) give the optimum in closed form; a second pass confirms. Truth error 0.37–0.55 → 0.000 on five
+  seeds, in under 0.1 s, and the beam current rises ×2.0–4.6.
+- **Beam position by screen current:** the round screen is a knife edge. Sweeping the beam across it with beam
+  shift gives a plateau with two flanks. The midpoint of the half-current points centres the beam along that axis;
+  the 10–90% flank width is the beam's extent (1.37 × radius for a uniform disc).
+  - A Flucam check agrees within 1–4 nm.
+  - For small changes, `BeamTrack` re-reads only the four half-current points (about 10 readings).
+- **C2 aperture:** the beam centre moves linearly with intensity, straight through crossover. Stage 1 measures the
+  centring beam shift at one beam below and one above crossover, then solves the aperture move through a measured
+  2×2 response.
+  - Truth walk 2100–6200 → 30–100 nm per intensity unit on five seeds, in 5–7 s with one Flucam frame (for the
+    screen size).
+  - **The walk has two parts:** the aperture offset and a fixed lens walk of 2000 nm per unit (the twin's
+    `startup.intensity_beam_shift_nm`). The C2 aperture is not retractable on this column, so they cannot be told
+    apart, and nothing else in the twin depends on the aperture offset. The target is therefore "no walk".
+  - That leaves the truth `c2Aperture` at 0.29 on every seed: the offset that cancels the lens walk. The code
+    compares aperture in and out where an aperture can be retracted.
+- **By-products for later stages** (`Column.info`): the line foci along x and y (seed 11: 0.462 and 0.497, i.e.
+  the condenser astigmatism), the radius growth (about 27.5 µm per intensity unit), the beam-shift scale (1.03).
+- **Beam shift depends on the height:** off the eucentric height the beam lands elsewhere, so the beam is
+  re-centred after the height stage (one tracked look, 0.1 s).
+- **`za.prepare` also leaves the C2 aperture position and gun tilt/shift** as the last run set them. An AutoAligner
+  run from the first session had left the aperture at (6.9, −8.4) µm. `dev_run.py` and the dev tests now zero these
+  first, like a freshly started twin.
+- **Second harness quirk:** `score_sample` uses `(mis or 1e9)`, so a misorientation of exactly 0.0 mrad scores 0.
+  With the non-normalised beam vector, some particles read exactly 0.0 anywhere within about 2.5 mrad of the zone
+  axis. Seeds 11 and 42 hit this. `dev_run.py` prints a corrected score next to the official one.
+
 ## 5. Strategy: a sequential pipeline
 
 Each stage is one function with a "done" check. During development, verify each stage against ground truth.
 
-**Status (2026-12-15):** `zone_axis/solution.py` (library `zone_axis/zalib`) runs stages 0, 2, 3 and 7 end to end.
+**Status (2026-12-15, evening):** `zone_axis/solution.py` (library `zone_axis/zalib`) runs stages 0, 1 (gun tilt,
+C2 aperture, beam shift), 2, 3, 5–6 and 7 end to end.
 
-Official test, MgO_small_cubes, atoms on:
+Latest full run with stage 1 (`dev_run.py --fast`, MgO_small_cubes, seed 11): **score 0.64** (corrected for the
+harness quirks: 0.80). Found, 3.1 mrad by the scorer (1.4 mrad true), focus 0.999, camera 1.0, 132 s.
 
-| Seed | Found (centre offset) | Focus factor | Camera | Misorientation | Time |
-|---|---|---|---|---|---|
-| 2026 | yes (0.04) | 0.97 | 1.0 | 56 mrad | 36 s |
-| 7 | yes (0.06) | 0.86 | 1.0 | 117 mrad | 40 s |
-| 42 | yes (0.03) | 0.76 | 1.0 | 68 mrad | 34 s |
-| 3 | yes (0.03) | 0.84 | 1.0 | 126 mrad | 44 s |
+Five-seed batch just before stage 1 was added (same code otherwise):
 
-The score is still 0, because the misorientation (the stage tilt, all [001]) is beyond 10 mrad: stages 5–6 are next.
+| Seed | Score | What happened |
+|---|---|---|
+| 7 | 0.62 | 2.8 mrad, focus 0.94, 177 s |
+| 11 | 0 (would be 0.77) | 0.0 mrad exactly: the scorer's `mis or 1e9` quirk |
+| 42 | 0 | zone axis reached (0.0 mrad), but the final recentring left the particle 31 nm off centre (limit 22 nm) |
+| 2026 | 0 | nano-beam setup failed: astigmatic beam, 731 nm at crossover |
+| 3 | 0 | the loop reported 0.5 mrad, the truth was 87 mrad: not yet understood |
 
-Other specimens (fast mode, seed 2026):
-- found: Au, MgO on lacey, MgO/Au/ZnO powder;
-- not found: FeOx core-shell, nanotubes, ZnO needles, Ag prisms;
-- height failed on Au_on_holey_carbon (focus 15 µm off).
+All runs: no over-exposed and no damage-risk frames.
+
+Stage times now (seed 11): align 6 s, height 19 s, find and centre 10 s, zone axis 90 s (of which about 80 s is
+nano-beam setup), HRTEM 5 s.
+
+**Next:**
+1. Condenser astigmatism in stage 1, solved from the line foci the screen-current sweeps already measure. Then cut
+   the nano-beam setup down using stage 1's crossover and growth numbers.
+2. Gun shift (beam position equal at spot 3 and spot 9), pivot points, rotation centre.
+3. Final centring before HRTEM (seed 42), the seed 3 false convergence, then the other specimens.
 
 Run: `source zone_axis/env.sh && $PY zone_axis/dev_run.py --sample MgO_small_cubes --seed 11 [--fast]`, which
 prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY -m mlm3.zone_axis
@@ -212,7 +307,7 @@ prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY 
 | # | Stage | Method | Done when |
 |---|---|---|---|
 | 0 | Safe start | Read the screen current. Use imaging mode, screen up, a spread beam. Route **every** BM-Ceta frame through a `safe_acquire` guard that predicts the peak e/px/frame and e/px/s and shortens or sums frames. Use the Flucam for any focused beam. | No frame over the full well or the damage limit. |
-| 1 | Usable beam | At low magnification on the Flucam, centre the beam with beam shift and spread it with intensity. `AutoAligner` (allowed) can centre the beam, C2 and gun. | The disc is centred and larger than the field. |
+| 1 | Column alignment | By screen current: gun tilt (parabola vertex of ln I), C2 aperture (no beam walk with intensity, measured across crossover), beam shift at crossover. Next: condenser astigmatism, gun shift, pivot points, rotation centre. | Truth: gun tilt < 0.01, walk < 150 nm per intensity unit, beam within a few nm of the screen centre. |
 | 2 | Coarse eucentric height | At 46 kx, image at α and α + 1°, cross-correlate, z ≈ shift/sin Δα (sign from direction), correct with stage Z. Repeat with ±2–5° until the walk is under about 20 nm/°. Do this **before** searching, because the starting defocus blurs everything. | `eucentricZ_um` about 0. |
 | 3 | Find a particle | At 46–94 kx, threshold and pick blobs by size, contrast and shape. Prefer an isolated particle. Centre it with stage x/y, approaching each move from the same direction (backlash). | A crystal within about 5% of the field centre. |
 | 4 | Fine height | Repeat stage 2 on the particle at 94–200 kx. Recentre after each tilt. | The walk is under a few nm/°. |
@@ -251,7 +346,10 @@ Josh/
 - Which particle-detection settings hold across all 8 specimens? Size and shape priors per specimen: needles,
   tubes and 60 nm prisms fail the current size and aspect limits.
 - Why does the height stage fail on Au_on_holey_carbon (holey film: large holes, little edge)?
-- Stage 1 (beam centring) is not implemented. Prepare's beam was usable at 9.5–330 kx with intensity 0.75–0.95.
+- C2 aperture: is "no walk" the right target, or should the aperture be truly centred with the fixed 2000 nm
+  per unit lens walk left in (and compensated with beam shift)? On this column the two cannot be distinguished
+  by any measurement.
+- The two scoring quirks in the harness (section 4): raise them with the organisers?
 
 ## Log
 
@@ -273,3 +371,9 @@ Josh/
   - Built the end-to-end skeleton (stages 0, 2, 3, 7) in `zone_axis/solution.py` + `zone_axis/zalib`, with the
     development runner `zone_axis/dev_run.py` and dev checks in `zone_axis/scripts/dev`. MgO_small_cubes: found
     and focus on 4/4 seeds, score 0 until the zone-axis stages exist.
+  - Built stages 5–6 (`zalib/diffraction.py`, `zalib/nanobeam.py`): nano-beam diffraction, joint Laue fit over
+    five tilts, tilt loop with relocation. First scores: seed 11 0.70, seed 7 0.62.
+  - Alignment review with the user: the pipeline had been working around the column misalignments. Built stage 1
+    (`zalib/align.py`): gun tilt and C2 aperture by screen current, 6 s, verified on five seeds. Full run with
+    stage 1, seed 11: 0.64 (0.80 corrected).
+  - Found two scoring quirks in the harness (non-normalised beam vector; `mis or 1e9`), see section 4.
