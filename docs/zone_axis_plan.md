@@ -43,17 +43,29 @@ These are ground truth and may be used only for development checks.
 
 ## 2. Environment (this Mac)
 
-- **The twin** is run by the Microscopy Hackathon 3 app. AutoScript listens on `127.0.0.1:7524`. It simulates a
-  Titan 300 kV (`titan_3217`) with Scherzer defocus about −61 nm.
-- **The MCP server** `tem-twin` is at `http://127.0.0.1:8000/mcp`, registered at user scope in Claude Code. Use it
-  to look at the twin and change it interactively.
-- **Python:** use the app's own environment, which already has AutoScript, numpy, `tem_twin3` and
-  `tem_twin3.autoalign.AutoAligner`. Run `source zone_axis/env.sh` first. It sets `$PY`, `$EDMORE` (a symlink shim
-  in `~/.mlm3/EDMORE` that points at the app runtime) and `PYTHONPATH`, so that `from mlm3 import zone_axis as za`
-  works.
-- **Running the test:** `source zone_axis/env.sh && cd MLM3_Challenges && $PY -m mlm3.zone_axis <solution.py> --samples MgO_small_cubes`
-- **The machine has about 17 GB of RAM.** An HRTEM frame at 660 kx needs 2–6 GB in the twin. The challenge
-  suggests starting the twin with `TEM_TWIN_LEAN=1`.
+There are two twins. **Develop on our own copy.** Its code is the build the challenge expects, and changing it
+doesn't touch the app.
+
+| | Own twin (default) | App's twin |
+|---|---|---|
+| Code | `~/mlm3/EDMORE`: git clone of EDMORE main (`82263a1`, 2026-12-11). Edit freely; `git diff` / `git checkout .` | bundled in the Microscopy Hackathon 3 app (older build, see below) |
+| Start | `~/mlm3/start_twin.sh` (`--fast` = no atoms) | the app |
+| AutoScript | `127.0.0.1:7525` | `127.0.0.1:7524` |
+| Browser view | http://127.0.0.1:8790/twin?link=8797 (workbench :8790, page :8771) | in the app |
+| Python | conda env `mlm3` (`~/Documents/miniconda3/envs/mlm3`) | the app's venv |
+| Data folder | `~/mlm3/twin_home/tem_twin_data` (start script sets HOME for the twin) | `~/tem_twin_data` |
+| Log | `~/mlm3/twin_home/twin.log` if started with `> ~/mlm3/twin_home/twin.log 2>&1` | the app |
+| MCP server | none yet | `tem-twin` at `http://127.0.0.1:8000/mcp` (Claude Code, user scope) |
+
+- Both twins simulate a Titan 300 kV (`titan_3217`) with Scherzer defocus about −61 nm.
+- **Setup:** run `source zone_axis/env.sh` (own twin) or `source zone_axis/env.sh app` first. It sets `$PY`,
+  `$EDMORE`, `$TWIN_PORT` and `PYTHONPATH`, so that `from mlm3 import zone_axis as za` works.
+- **Running the test:** `source zone_axis/env.sh && cd MLM3_Challenges && $PY -m mlm3.zone_axis <solution.py> --samples MgO_small_cubes --port $TWIN_PORT --out ~/mlm3/runs/<name>`.
+  Send outputs to `~/mlm3/runs`, outside OneDrive.
+- **The machine has about 17 GB of RAM.** An HRTEM frame at 660 kx needs 2–6 GB in the twin, and the start
+  script sets `TEM_TWIN_LEAN=1`. Keep at least about 10 GB of disk free.
+- **Camera full well on our twin is 267 e⁻ per native pixel per frame**, not the README's 2500 (from
+  `twin.camlog` limits). Read the limits from `twin.camlog` instead of hard-coding them.
 
 ### Version gap: the app's twin is older than the challenge expects
 
@@ -66,7 +78,8 @@ The bundled twin is EDMORE main-dev from 28 Nov to 2 Dec. These configuration ke
 | `twin.diffraction` | The progressive two-beam/dynamical nano-beam diffraction may differ. |
 
 To reproduce the official scoring, clone https://github.com/ben-mengz/EDMORE (main branch) and run its twin with
-`python -m tem_twin3 --headless` from `vendor/talos-twin`. **Decision still open.**
+`python -m tem_twin3 --headless` from `vendor/talos-twin`. **Resolved 2026-12-15:** this is our own twin (table
+above). On it, `twin.camlog`, `twin.lod` and `twin.diffraction` all answer, and the full test runs.
 
 ## 3. How to use the twin for development
 
@@ -157,7 +170,6 @@ Josh/
 
 ## 7. Open questions
 
-- Should we use the app's twin as it is, or install EDMORE main for the official camlog and diffraction behaviour?
 - Index the diffraction pattern directly, or tilt-scan for maximum pattern symmetry? Possibly both, as coarse and
   fine steps.
 - Which particle-detection settings hold across all 8 specimens?
@@ -172,3 +184,8 @@ Josh/
   - Found the version gap (section 2).
   - Confirmed the `perfect` level zeroes the hidden misalignment.
   - The twin was left at level `perfect` with MgO_small_cubes loaded, tilted, drift on.
+  - Set up our own twin: EDMORE main in `~/mlm3/EDMORE`, conda env `mlm3`, `~/mlm3/start_twin.sh`, port 7525.
+    `env.sh` now targets it by default.
+  - Baseline on our own twin: skeleton solution, MgO_small_cubes, seed 2026 → **score 0**. Particle not found;
+    defocus error 16.3 µm (hidden eucentric error 16.28 µm, not corrected); 1 image saved; no over-exposed frames;
+    15 s.
