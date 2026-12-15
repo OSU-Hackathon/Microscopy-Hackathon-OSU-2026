@@ -1,0 +1,14 @@
+# upstream challenge repo: clone it yourself (see docs/zone_axis_plan.md)
+MLM3_Challenges/
+
+# bulk run outputs (HRTEM frames, raw data); commit only selected PNGs or summaries
+zone_axis/runs/**/*.npy
+zone_axis/runs/**/*.npz
+zone_axis/runs/**/*.tif
+zone_axis/runs/**/*.tiff
+zone_axis/runs/**/*.h5
+
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
