@@ -1,0 +1,8 @@
+*.nxs
+*.pyc
+*.tif
+*/runs/
+.ipynb_checkpoints/
+.pytest_cache/
+__pycache__/
+sem_3d_surface/model_*.ply

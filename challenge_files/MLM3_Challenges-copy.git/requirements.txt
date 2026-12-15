@@ -1,0 +1,19 @@
+# challenge harnesses (column oracle, GeminiSEM)
+numpy>=1.26
+scipy>=1.11
+numba>=0.59          # emtwin's Runge-Kutta tracer
+pyyaml>=6
+h5py>=3.10
+matplotlib>=3.8
+pillow>=10
+jupyter
+pytest
+# EDMORE (with emtwin in vendor/emtwin): clone it next to this repository or set EDMORE (see README.md)
+scikit-image
+playwright            # challenge 3.12 and headless twins (then: playwright install chromium)
+opencv-python         # the SEM twin (EDMORE vendor/sem-twin)
+websockets            # the TEM twin's page link (EDMORE vendor/talos-twin)
+#
+# Part B of the notebooks only (the twins in EDMORE, https://github.com/ben-mengz/EDMORE):
+#   TEM twin: the AutoScript client wheels shipped with EDMORE, and playwright (playwright install chromium) for headless mode
+#   TEM full simulation: abtem
