@@ -43,22 +43,37 @@ These are ground truth and may be used only for development checks.
 
 ## 2. Environment (this Mac)
 
-There are two twins. **Develop on our own copy.** Its code is the build the challenge expects, and changing it
-doesn't touch the app.
+**The twin code we run is our own clone of EDMORE main**, in `~/mlm3/EDMORE` (`82263a1`, 2026-12-11, v0.4.2). Edit
+it freely when the twin itself gets in the way. `git -C ~/mlm3/EDMORE diff` shows our changes, and
+`git checkout .` undoes them. The app's original code is never modified.
 
-| | Own twin (default) | App's twin |
+**The app's window and twin run the clone.** The Microscopy Hackathon 3 app (0.4.1) runs its twin from
+`~/Library/Application Support/Microscopy Hackathon 3/runtime/<id>/twin` and `.../emtwin`. The script
+`~/mlm3/app_twin_source.sh` (copy in `zone_axis/app_twin_source.sh`) has three commands:
+- `clone`: renames those two folders to `twin.bundled` / `emtwin.bundled` (the untouched baseline) and puts
+  symlinks to the clone in their place.
+- `bundled`: puts the originals back.
+- `status`: shows which code is in use.
+
+Quit the app (menu bar → Quit Completely) before `clone` or `bundled`. **After an app update, run `clone`
+again**, because the update creates a new runtime folder with the bundled code. Twin code changes take effect when
+the twin restarts. Tested: the app's venv runs the clone's twin, and the challenge test gives the same result as
+with the conda env.
+
+| | App twin (default) | Headless twin (optional, second instance) |
 |---|---|---|
-| Code | `~/mlm3/EDMORE`: git clone of EDMORE main (`82263a1`, 2026-12-11). Edit freely; `git diff` / `git checkout .` | bundled in the Microscopy Hackathon 3 app (older build, see below) |
-| Start | `~/mlm3/start_twin.sh` (`--fast` = no atoms) | the app |
-| AutoScript | `127.0.0.1:7525` | `127.0.0.1:7524` |
-| Browser view | http://127.0.0.1:8790/twin?link=8797 (workbench :8790, page :8771) | in the app |
-| Python | conda env `mlm3` (`~/Documents/miniconda3/envs/mlm3`) | the app's venv |
-| Data folder | `~/mlm3/twin_home/tem_twin_data` (start script sets HOME for the twin) | `~/tem_twin_data` |
-| Log | `~/mlm3/twin_home/twin.log` if started with `> ~/mlm3/twin_home/twin.log 2>&1` | the app |
-| MCP server | none yet | `tem-twin` at `http://127.0.0.1:8000/mcp` (Claude Code, user scope) |
+| Code | the clone (through the switch) | the clone |
+| Start | open the app | `~/mlm3/start_twin.sh` (`--fast` = no atoms) |
+| AutoScript | `127.0.0.1:7524` | `127.0.0.1:7525` |
+| View | app window | http://127.0.0.1:8790/twin?link=8797 |
+| Twin's Python | the app's venv | conda env `mlm3` |
+| Data folder | `~/tem_twin_data` | `~/mlm3/twin_home/tem_twin_data` |
+| MCP server | `tem-twin` at `http://127.0.0.1:8000/mcp` (Claude Code, user scope) | none |
+
+Our scripts use conda env `mlm3` (`~/Documents/miniconda3/envs/mlm3`, AutoScript client installed) for either twin.
 
 - Both twins simulate a Titan 300 kV (`titan_3217`) with Scherzer defocus about −61 nm.
-- **Setup:** run `source zone_axis/env.sh` (own twin) or `source zone_axis/env.sh app` first. It sets `$PY`,
+- **Setup:** run `source zone_axis/env.sh` (app twin) or `source zone_axis/env.sh headless` first. It sets `$PY`,
   `$EDMORE`, `$TWIN_PORT` and `PYTHONPATH`, so that `from mlm3 import zone_axis as za` works.
 - **Running the test:** `source zone_axis/env.sh && cd MLM3_Challenges && $PY -m mlm3.zone_axis <solution.py> --samples MgO_small_cubes --port $TWIN_PORT --out ~/mlm3/runs/<name>`.
   Send outputs to `~/mlm3/runs`, outside OneDrive.
@@ -67,7 +82,7 @@ doesn't touch the app.
 - **Camera full well on our twin is 267 e⁻ per native pixel per frame**, not the README's 2500 (from
   `twin.camlog` limits). Read the limits from `twin.camlog` instead of hard-coding them.
 
-### Version gap: the app's twin is older than the challenge expects
+### Version gap: the app's bundled twin is older than the challenge expects (solved by the switch)
 
 The bundled twin is EDMORE main-dev from 28 Nov to 2 Dec. These configuration keys **return `''`** on it:
 
@@ -78,8 +93,8 @@ The bundled twin is EDMORE main-dev from 28 Nov to 2 Dec. These configuration ke
 | `twin.diffraction` | The progressive two-beam/dynamical nano-beam diffraction may differ. |
 
 To reproduce the official scoring, clone https://github.com/ben-mengz/EDMORE (main branch) and run its twin with
-`python -m tem_twin3 --headless` from `vendor/talos-twin`. **Resolved 2026-12-15:** this is our own twin (table
-above). On it, `twin.camlog`, `twin.lod` and `twin.diffraction` all answer, and the full test runs.
+`python -m tem_twin3 --headless` from `vendor/talos-twin`. **Resolved 2026-12-15:** the clone, which the app now
+runs (above). On it, `twin.camlog`, `twin.lod` and `twin.diffraction` all answer, and the full test runs.
 
 ## 3. How to use the twin for development
 
@@ -189,3 +204,5 @@ Josh/
   - Baseline on our own twin: skeleton solution, MgO_small_cubes, seed 2026 → **score 0**. Particle not found;
     defocus error 16.3 µm (hidden eucentric error 16.28 µm, not corrected); 1 image saved; no over-exposed frames;
     15 s.
+  - Switched the app's twin to the clone (`app_twin_source.sh clone`). The originals are kept as
+    `twin.bundled` / `emtwin.bundled`. `env.sh` now defaults to the app twin on 7524.
