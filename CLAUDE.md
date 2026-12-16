@@ -13,3 +13,8 @@ findings, pipeline strategy and log. Update its Log after meaningful progress.
 - Ground truth (`twin.metrics`, `twin.mtruth`, `za.object_at_centre`, ...) is for development checks only, never
   inside a solution's `run()`.
 - Scripts that call `za.prepare` or `twin.randomize`/`twin.state` change the shared twin. Say so when running them.
+- OneDrive can turn files and git objects in this folder into cloud-only placeholders (reads time out, `git push`
+  fails). A local clone for unattended work is `~/mlm3/work` (with its own `MLM3_Challenges` clone): work and push
+  from there, then `git pull` here.
+- `za.prepare` does not reset gun tilt/shift, beam tilt, image shift, the condenser stigmator, the C2 aperture
+  position or the pivot points. `zone_axis/scripts/dev/fresh.py` puts them back (the dev runner does it itself).

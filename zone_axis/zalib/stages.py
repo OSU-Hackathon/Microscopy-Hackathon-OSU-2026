@@ -39,6 +39,11 @@ def safe_start(sc: Scope):
         m.detectors.screen.retract()
     except Exception:
         pass
+    try:                                              # a picture displaced by a previous run's image shift
+        from autoscript_tem_microscope_client.structures import Point
+        m.optics.deflectors.image_shift = Point(0.0, 0.0)
+    except Exception:
+        pass
     if m.optics.intensity < 0.7:
         m.optics.intensity = 0.75
     sc.defocus = 0.0

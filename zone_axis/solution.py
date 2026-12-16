@@ -1,7 +1,14 @@
-"""Challenge 3.11 solution (work in progress): run(microscope, sample, out_dir) for `python -m mlm3.zone_axis`.
+"""Challenge 3.11 solution: run(microscope, sample, out_dir) for `python -m mlm3.zone_axis`.
 
-Stages so far: safe start, eucentric height (walk + beam-tilt autofocus with stage Z), particle search and centring,
-HRTEM at Scherzer. Orientation and zone-axis tilt are still missing. Vendor AutoScript calls only."""
+Pipeline (zalib/pipeline.py), vendor AutoScript calls only, no twin ground truth:
+  1  column alignment by screen current: C2 aperture 70 um, gun tilt, C2 aperture centring, gun shift, condenser
+     stigmator; after the height: beam refresh and pivot points
+  2  eucentric height from the walk under tilt
+  3  particle search and centring
+  4  fine height on the particle
+  5  nano-beam diffraction: rotation centre from the pattern
+  6  zone-axis tilt from joint Laue fits over stage tilts
+  7  the aligned crystal to the frame centre (image shift), HRTEM at Scherzer defocus"""
 import sys
 from pathlib import Path
 

@@ -204,9 +204,9 @@ truth (dev scripts in `zone_axis/scripts/dev`).
     stage axes.
   - Five patterns (base, ±d in α and β) work. Near the zone axis the single-pattern estimates follow the truth
     (x gain ≈ 1, y gain ≈ 0.5), and iterating converges.
-- **Harness quirk:** `zone_misorientation` does not normalise the beam vector, and the truth `R` is slightly
-  non-orthonormal (det 0.9999976). That adds a floor of about 2.5 mrad for some particles: the scorer said 2.55 where
-  the true angle was 0.35 mrad. Nothing can be done about it from our side. (The challenge organisers may want to know.)
+- **Harness scoring (fixed upstream on 2026-12-15, commit `61944f0`):** the old `zone_misorientation` used a
+  rounded orientation matrix without normalising, which put a floor of about 2.5 mrad on some particles and read
+  exactly 0.0 on others; `score_sample` then treated 0.0 as missing. Pull `MLM3_Challenges` before scoring.
 - **Nano-beam on the twin** (all from the Flucam, which images the beam through the specimen):
   - The column starts with a large C2 astigmatism (seed 11: 0.56). The smallest beam is then a ~500 nm circle
     between two line foci. The beam is also about 2 µm off centre (beam shift and C2-aperture walk).
@@ -264,40 +264,102 @@ condenser astigmatism and worked around the rest.
 - **`za.prepare` also leaves the C2 aperture position and gun tilt/shift** as the last run set them. An AutoAligner
   run from the first session had left the aperture at (6.9, −8.4) µm. `dev_run.py` and the dev tests now zero these
   first, like a freshly started twin.
-- **Second harness quirk:** `score_sample` uses `(mis or 1e9)`, so a misorientation of exactly 0.0 mrad scores 0.
-  With the non-normalised beam vector, some particles read exactly 0.0 anywhere within about 2.5 mrad of the zone
-  axis. Seeds 11 and 42 hit this. `dev_run.py` prints a corrected score next to the official one.
+
+**Alignment in SOP order, wide diffraction field, final centring, 2026-12-15 (night).** The twin's GUI lists a
+20-step alignment procedure; stage 1 now follows it. Every number below was checked against ground truth
+(`scripts/dev/aligntest.py`, `aligntest2.py`, `coords.py`, `tiltgrid.py` + `tiltgrid_eval.py`, `rate_vs_beam.py`).
+
+- **Stage 1, all by screen current** (about 13 s before the height, 2–4 s after it), on five seeds:
+
+  | SOP step | Method | Truth before → after | Time |
+  |---|---|---|---|
+  | 6 gun tilt | parabola vertex of ln I | 0.37–0.55 → 0.000 | 0.1 s |
+  | 8 C2 aperture | beam centre below and above crossover, solved | walk 2100–6200 → 30–100 nm per unit | 5–6 s |
+  | 9 gun shift | beam position equal at spot 3 and spot 9, solved | 0.20–0.34 → 0.000 | 0.4 s |
+  | 10 condenser stigmator | edge widths along 0/45/90/135°, both sides of crossover; coarse at 7.3 kx, fine at 46 kx | 0.35–0.56 → 0.0000–0.0006 | 7–10 s |
+  | 5 beam shift | centring value at crossover, again after the height | 0.45–0.70 → 0.000–0.002 | 3 s |
+  | 13 pivot points | beam tracked under ± beam tilt, solved | 0.7–1.3 → 0.000 | 1 s |
+  | 14 rotation centre | from the diffraction pattern (stage 5) | 2.2–3.2 → 0.01–0.06 mrad | 1 s |
+
+  - The crossover seen on the screen moves with the height error (0.470 at +45 µm against 0.479 at height), so the
+    beam is measured again after the height stage.
+  - The vendor's `RunRotationCenterAlignment` made the tilt worse (2.2 → 5.3 mrad) while reporting "Improved".
+  - With the pivot points aligned, the beam tilt is set straight from the measured τ (the lattice origin follows it
+    one to one).
+- **Nano-beam setup** takes about 4 s: intensity = crossover + radius / growth, trimmed by screen current. Round
+  beams from 5 to 20 nm radius.
+- **The central diffraction disc does not change size with the beam** (0.87 mrad for 5–20 nm beams): its peak rate
+  depends only on the current and the camera length. With the aligned gun and the 150 µm C2 aperture it is 3.1e4
+  e/px/s at 730 mm, so a wide field would exceed the damage rate (1.1e5 at 380 mm). The twin has no spot above 9.
+  - **Fix: the 70 µm C2 aperture** from the start of stage 1. Then 380 mm (52.6 mrad across, all rendered
+    reflections with their flanks) runs at 16–24% of the damage rate.
+  - The dose estimate is now the screen current times the Flucam's peak fraction (no disc-shape assumption), and
+    the first pattern checks the exposure (predicted 0.40 of the full well, measured 0.36–0.43).
+- **Spot finder:** real Bragg spots hold at least 5e-4 of the central beam, noise peaks about 6e-5. Spots below
+  2.5e-4 (or below four times the median peak) are dropped. Before this, a pattern far from a zone axis gave
+  hundreds of "spots" and a lattice fitted to noise.
+- **Estimator precision** (7×7 tilt grid around the true zone axis, 13 nm cube, wide field, τ nulled):
+
+  | Design | At the axis | 4–10 mrad off | 10–30 mrad off |
+  |---|---|---|---|
+  | 5 patterns, ±0.4° | 0.44 mrad | 0.96 | 1.57 |
+  | 5 patterns, ±0.8° | 0.27 | 1.41 | 0.71 |
+  | 9 patterns, ±0.4° and ±0.8° | 0.27 | 0.39 | 0.44 |
+
+  - With the narrow field (8 nodes) and τ not nulled, a thin 7 nm cube gave 1.7 mrad at best, a constant offset of
+    about 0.65 τ, and often a wrong solution tens of mrad away.
+  - The loop uses ±1.5° far away, ±0.8° closer and the nine-pattern star near the axis. Near the axis the fit only
+    searches around the last estimate. The fitted thickness is kept within 4–80 nm.
+- **One crystal's lattice is followed** (`lock_lattice`) once a pattern shows five or more indexed spots. A second
+  set of spots off that lattice means a cluster; a particle with no lattice at zero tilt and none one step to
+  either side is too far from a zone axis. Both are left for another particle (up to four).
+- **Blobs can hold two crystals** (seen at 25–32 nm apart). The beam is walked onto the crystal whose lattice is
+  followed by its Bragg signal (8 nm steps), and that crystal, not the blob centre, is brought to the frame centre.
+- **Coordinates** (the cause of several wrong final centrings):
+  - Beam shift moves the beam along specimen x and y, metre for metre.
+  - Flucam: (col, row) = (x, −y). BM-Ceta at 330 kx: (col, row) = (y, x); the picture turns about 6° between 94
+    and 330 kx. The twin draws the beam disc in screen coordinates on both cameras, so imaging the beam does not
+    relate it to the specimen picture.
+  - The stage calibration's rotation does (`picture_to_specimen`, `specimen_to_picture`). Its gain varies from
+    move to move (0.5–1.0), so only the rotation is used, with a nominal gain of 0.8, and a measurement must be
+    plausible (two nearly perpendicular columns of similar length).
+  - Image shift moves the picture by 0.21 of its value with a rotation, the same at 94, 330 and 660 kx; the
+    scorer's view centre follows it. Its response is calibrated at 94 kx by phase correlation.
+- **Fine height on the particle** (SOP 17): frames at α ∓5°, twice; two drift-compensated estimates that must
+  agree. Took 20–25 nm errors to 2–8 nm. The specimen drifts 0.1–0.5 nm/s after stage moves.
+- **OneDrive:** during the unattended run OneDrive turned source files and git objects into cloud-only
+  placeholders; reads timed out and `git push` failed. Work continued in a local clone, `~/mlm3/work`, pushed from
+  there.
 
 ## 5. Strategy: a sequential pipeline
 
 Each stage is one function with a "done" check. During development, verify each stage against ground truth.
 
-**Status (2026-12-15, evening):** `zone_axis/solution.py` (library `zone_axis/zalib`) runs stages 0, 1 (gun tilt,
-C2 aperture, beam shift), 2, 3, 5–6 and 7 end to end.
+**Status (2026-12-15, night):** `zone_axis/solution.py` runs the whole pipeline: column alignment in SOP order,
+height, particle, fine height, nano-beam diffraction with rotation centre, zone-axis tilt, crystal centring, HRTEM.
 
-Latest full run with stage 1 (`dev_run.py --fast`, MgO_small_cubes, seed 11): **score 0.64** (corrected for the
-harness quirks: 0.80). Found, 3.1 mrad by the scorer (1.4 mrad true), focus 0.999, camera 1.0, 132 s.
+Five seeds, MgO_small_cubes, `dev_run.py --fast`, fixed harness:
 
-Five-seed batch just before stage 1 was added (same code otherwise):
+| Seed | Score | Misorientation | Focus | Centre offset | Time |
+|---|---|---|---|---|---|
+| 11 | 0.893 | 0.29 mrad | 0.96 | 0.03 | 84 s |
+| 2026 | 0.875 | 0.84 mrad | 1.00 | 0.03 | 82 s |
+| 7 | 0.869 | 0.83 mrad | 0.99 | 0.03 | 85 s |
+| 3 | 0.829 | 0.44 mrad | 0.91 | 0.03 | 79 s |
+| 42 | 0.828 | 1.29 mrad | 0.99 | 0.05 | 69 s |
 
-| Seed | Score | What happened |
-|---|---|---|
-| 7 | 0.62 | 2.8 mrad, focus 0.94, 177 s |
-| 11 | 0 (would be 0.77) | 0.0 mrad exactly: the scorer's `mis or 1e9` quirk |
-| 42 | 0 | zone axis reached (0.0 mrad), but the final recentring left the particle 31 nm off centre (limit 22 nm) |
-| 2026 | 0 | nano-beam setup failed: astigmatic beam, 731 nm at crossover |
-| 3 | 0 | the loop reported 0.5 mrad, the truth was 87 mrad: not yet understood |
+Mean 0.859. No over-exposed and no damage-risk frames in any run.
 
-All runs: no over-exposed and no damage-risk frames.
+Stage times (typical): alignment 13 s, height 18–24 s, alignment after height 2–4 s, find and centre 11–13 s, fine
+height 2 s, zone axis 19–24 s, HRTEM 2–4 s.
 
-Stage times now (seed 11): align 6 s, height 19 s, find and centre 10 s, zone axis 90 s (of which about 80 s is
-nano-beam setup), HRTEM 5 s.
+What the remaining 14% is: the time factor (about 4.3% at 80 s), the misorientation (3–13%), the focus (0–9%).
 
 **Next:**
-1. Condenser astigmatism in stage 1, solved from the line foci the screen-current sweeps already measure. Then cut
-   the nano-beam setup down using stage 1's crossover and growth numbers.
-2. Gun shift (beam position equal at spot 3 and spot 9), pivot points, rotation centre.
-3. Final centring before HRTEM (seed 42), the seed 3 false convergence, then the other specimens.
+1. Official run with atoms on; the other seven specimens (particle detection and sizes differ).
+2. Precision: average two nine-pattern measurements at the end; a finer focus measure.
+3. Speed: the height stage (two stage calibrations and contrast-defocus trials) is the largest block.
+4. Stretch: how the twin's simplifications limit transfer to a real microscope (see the accuracy overview).
 
 Run: `source zone_axis/env.sh && $PY zone_axis/dev_run.py --sample MgO_small_cubes --seed 11 [--fast]`, which
 prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY -m mlm3.zone_axis
@@ -307,13 +369,13 @@ prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY 
 | # | Stage | Method | Done when |
 |---|---|---|---|
 | 0 | Safe start | Read the screen current. Use imaging mode, screen up, a spread beam. Route **every** BM-Ceta frame through a `safe_acquire` guard that predicts the peak e/px/frame and e/px/s and shortens or sums frames. Use the Flucam for any focused beam. | No frame over the full well or the damage limit. |
-| 1 | Column alignment | By screen current: gun tilt (parabola vertex of ln I), C2 aperture (no beam walk with intensity, measured across crossover), beam shift at crossover. Next: condenser astigmatism, gun shift, pivot points, rotation centre. | Truth: gun tilt < 0.01, walk < 150 nm per intensity unit, beam within a few nm of the screen centre. |
-| 2 | Coarse eucentric height | At 46 kx, image at α and α + 1°, cross-correlate, z ≈ shift/sin Δα (sign from direction), correct with stage Z. Repeat with ±2–5° until the walk is under about 20 nm/°. Do this **before** searching, because the starting defocus blurs everything. | `eucentricZ_um` about 0. |
-| 3 | Find a particle | At 46–94 kx, threshold and pick blobs by size, contrast and shape. Prefer an isolated particle. Centre it with stage x/y, approaching each move from the same direction (backlash). | A crystal within about 5% of the field centre. |
-| 4 | Fine height | Repeat stage 2 on the particle at 94–200 kx. Recentre after each tilt. | The walk is under a few nm/°. |
-| 5 | Orientation | Nano-beam diffraction: converge the beam (crossover), place it on the particle with beam shift, look on the Flucam first, estimate the dose rate (I / (e · area per native px)), then a safe BM-Ceta frame (beam stop or short exposure with frame summing). Detect the spots, calibrate camera length, index (MgO rock salt a = 0.421 nm; other specimens differ), solve for the beam direction in the crystal frame. | A consistent index with low residual. |
-| 6 | Tilt to the zone axis | Pick the [uvw] that needs the smallest reachable (α, β) change (α ±70°, β ±30°; stage model as `fields.stage_rotation`). Tilt in 0.5–1° steps, recentre and re-measure after each step, and make the final approach from one direction. Near the axis, refine on the symmetry of the spot pattern or Laue circle. | θ < 2 mrad. The score falls linearly to 0 at 10 mrad. |
-| 7 | HRTEM | Go to 660 kx in imaging mode and recentre. Set focus at Scherzer (about −61 nm), measured (FFT/Thon rings, or `beam_tilt_autofocus`) and not assumed. Save the `.npy` and end in imaging mode. | Centred, defocus within ±20 nm of Scherzer. |
+| 1 | Column alignment (SOP 5–10, 13) | By screen current: C2 aperture 70 µm, gun tilt, C2 aperture centring and beam shift, gun shift, condenser stigmator; after the height: beam again, pivot points. | Truth: gun tilt, gun shift, pivots 0.000; walk < 100 nm per unit; C2 astigmatism < 0.001. |
+| 2 | Eucentric height (SOP 12) | Walk under α tilt at 9.5 and 23 kx with contrast defocus, corrected with stage Z. | Within about 20 nm. |
+| 3 | Find a particle | Dark compact blobs at 46 kx, centred at 94, 200 and 330 kx; the image-shift response is calibrated at 94 kx. Search again elsewhere when lost. | A blob within 3% of the field at 330 kx. |
+| 4 | Fine height (SOP 17) | Drift-compensated walk on the particle at 330 kx, α ∓5°, two estimates that must agree. | Within a few nm. |
+| 5 | Nano-beam diffraction (SOP 14) | 12 nm beam from the known crossover and growth; aimed at the particle in specimen coordinates; 380 mm camera length after a dose check; lattice lock; beam walked onto the crystal; rotation centre from the lattice origin. | A locked lattice, τ < 0.1 mrad, peak rate < 45% of the damage rate. |
+| 6 | Tilt to the zone axis | Zero-tilt prior; joint Laue fit over 5 patterns (±1.5°, then ±0.8°), then 9 patterns (±0.4° and ±0.8°); tilt to null; relocate after larger tilts; clusters and far-off crystals are left for another particle. | Nine-pattern estimate below 0.5 mrad. |
+| 7 | Centre and HRTEM (SOP 20) | The aligned crystal's position (where the beam sat) to the frame centre with the image shift; 660 kx; Scherzer defocus. | Crystal within a few nm of the centre; defocus within about 10 nm of Scherzer. |
 
 **Time budget:** the score is divided by (1 + t/1800), so 15 minutes costs about 33%. Aim for under 5 minutes
 per specimen.
@@ -341,15 +403,14 @@ Josh/
 
 ## 7. Open questions
 
-- Index the diffraction pattern directly, or tilt-scan for maximum pattern symmetry? Possibly both, as coarse and
-  fine steps.
-- Which particle-detection settings hold across all 8 specimens? Size and shape priors per specimen: needles,
-  tubes and 60 nm prisms fail the current size and aspect limits.
-- Why does the height stage fail on Au_on_holey_carbon (holey film: large holes, little edge)?
-- C2 aperture: is "no walk" the right target, or should the aperture be truly centred with the fixed 2000 nm
-  per unit lens walk left in (and compensated with beam shift)? On this column the two cannot be distinguished
-  by any measurement.
-- The two scoring quirks in the harness (section 4): raise them with the organisers?
+- Which particle-detection settings hold across all 8 specimens? Needles, tubes and 60 nm prisms fail the current
+  size and aspect limits; the beam size (12 nm) should follow the particle size.
+- C2 aperture: "no walk" leaves the aperture 0.29 units from its true centre, cancelling the fixed lens walk. On
+  this column the two cannot be distinguished by any measurement.
+- The stage-to-pattern geometry (+α moves c along −y, +β along +x) is taken from the twin. A real column needs it
+  measured (two extra patterns).
+- Objective astigmatism (SOP 18), coma-free alignment (19), pattern centring (15) and the objective aperture (16)
+  are not done: none affects the score here, but the HRTEM image would gain from 18 and 19.
 
 ## Log
 
@@ -377,3 +438,10 @@ Josh/
     (`zalib/align.py`): gun tilt and C2 aperture by screen current, 6 s, verified on five seeds. Full run with
     stage 1, seed 11: 0.64 (0.80 corrected).
   - Found two scoring quirks in the harness (non-normalised beam vector; `mis or 1e9`), see section 4.
+  - Organisers fixed the two scoring quirks (`61944f0`); pulled.
+  - Stage 1 extended to the SOP order (gun shift, condenser stigmator, pivot points; rotation centre from the
+    pattern). Nano-beam setup rebuilt on it: 80 s → 4 s.
+  - Found and fixed: narrow pattern field after the gun alignment (70 µm C2 aperture), noise peaks taken as spots,
+    camera/beam/picture coordinate mix-up, clusters of two crystals, far-off crystals, bad stage calibrations,
+    final centring. Added fine height and image-shift centring.
+  - First clean sweep: five seeds 0.83–0.89, mean 0.859, 80 s.
