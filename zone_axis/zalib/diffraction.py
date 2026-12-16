@@ -254,6 +254,8 @@ def orientation(p: Pattern, min_score=0.5) -> Orientation:
 
 
 # ---------------------------------------------------------------------------------------------- several patterns
+T_MIN, T_MAX = 4e-9, 80e-9                  # crystal thickness range of the Laue fit (m)
+
 @dataclass
 class Nodes:
     """Lattice-node intensities of one pattern, for joint fits."""
@@ -261,21 +263,66 @@ class Nodes:
     I: np.ndarray
     tau: np.ndarray                          # rad
     lam: float
-    n_spots: int
+    n_spots: int                             # spots indexed on the lattice
+    basis: np.ndarray | None = None          # lattice basis (2 x 2, rows), rad
+    n_extra: int = 0                         # significant spots that are not on the lattice (another crystal)
+    extra_frac: float = 0.0                  # their intensity relative to the indexed spots
+    n_found: int = 0                         # all spots found
 
 
-def pattern_nodes(p: Pattern) -> Nodes | None:
+def lock_lattice(xy, I, B, tol, o_guess=None):
+    """Index spots on a known lattice basis B (px, 2 x 2 rows): (B, origin, n indexed). With three or more indexed
+    spots the basis and origin are refined (the basis by at most a few percent: the projection changes a little with
+    tilt); with fewer the basis is kept, and the origin is o_guess when given."""
+    B = np.asarray(B, float)
+    if len(xy) == 0:
+        return B, (np.zeros(2) if o_guess is None else np.asarray(o_guess, float)), 0
+    f = xy @ np.linalg.inv(B)
+    w = np.sqrt(np.clip(I, 0, None)) + 1e-9
+    ang = 2 * math.pi * f
+    fo = np.array([math.atan2((w * np.sin(ang[:, k])).sum(), (w * np.cos(ang[:, k])).sum()) for k in (0, 1)]) / (2 * math.pi)
+    hk = np.round(f - fo)
+    err = np.hypot(*((f - fo - hk) @ B).T)
+    ok = err < tol
+    o = fo @ B
+    if ok.sum() >= 3 and np.linalg.matrix_rank(np.column_stack([hk[ok], np.ones(ok.sum())])) == 3:
+        sol, *_ = np.linalg.lstsq(np.column_stack([hk[ok], np.ones(ok.sum())]), xy[ok], rcond=None)
+        if np.abs(sol[:2] - B).max() < 0.04 * np.abs(B).max():
+            B, o = sol[:2], sol[2]
+    elif ok.sum() < 3 and o_guess is not None:
+        o = np.asarray(o_guess, float)
+    o = o - np.round(o @ np.linalg.inv(B)) @ B
+    return B, o, int(ok.sum())
+
+
+def pattern_nodes(p: Pattern, ref=None, o_guess=None) -> Nodes | None:
+    """Lattice nodes of a pattern. ref: a known lattice basis (rad) to follow (one crystal across many patterns,
+    also where it shows fewer than three spots); o_guess: its origin (tau, rad) for patterns with too few spots."""
     xy, I, (row0, col0, r0), d = find_spots(p.data)
-    if len(xy) < 3:
-        return None
-    lat = fit_lattice(xy, I, min_len=2.5 * r0, tol=max(3.0, 0.5 * r0))
-    if lat is None or lat[2] < 3:
-        return None
-    B, o, n_idx = lat
+    tol = max(3.0, 0.5 * r0)
+    rpp = p.rad_per_px
+    if ref is None:
+        if len(xy) < 3:
+            return None
+        lat = fit_lattice(xy, I, min_len=2.5 * r0, tol=tol)
+        if lat is None or lat[2] < 3:
+            return None
+        B, o, n_idx = lat
+    else:
+        B, o, n_idx = lock_lattice(xy, I, np.asarray(ref) / rpp, tol, None if o_guess is None else np.asarray(o_guess) / rpp)
+    n_extra, extra_frac = 0, 0.0
+    if len(xy):
+        f = (xy - o) @ np.linalg.inv(B)
+        on = np.hypot(*((f - np.round(f)) @ B).T) < tol
+        if on.any():
+            strong = (~on) & (I > 0.03 * I[on].max())
+            n_extra = int(strong.sum())
+            extra_frac = float(I[strong].sum() / max(I[on].sum(), 1e-9))
     phi_px, In = node_intensities(d, B, o, row0, col0, r0, 0.5 * min(p.data.shape) - 1.5 * r0)
     if len(In) < 6:
         return None
-    return Nodes(phi_px * p.rad_per_px, In, o * p.rad_per_px, p.lam, n_idx)
+    return Nodes(phi_px * rpp, In, o * rpp, p.lam, n_idx, basis=B * rpp, n_extra=n_extra, extra_frac=extra_frac,
+                 n_found=len(xy))
 
 
 def stage_to_c(d_ab_rad, theta=0.0, hand=1):
@@ -331,6 +378,8 @@ def fit_joint(nodes: list[Nodes], d_ab: np.ndarray, c_max=0.15, thickness_nm=(5,
             if s1 > sc0:
                 sc0, c, moved = s1, c + np.array(dv), True
         for f in (0.85, 1.18):
+            if not T_MIN <= T * f <= T_MAX:
+                continue                                    # keep the thickness physical (a flat model fits anything)
             s1 = float(scores(c[None], T * f).mean())
             if s1 > sc0:
                 sc0, T, moved = s1, T * f, True

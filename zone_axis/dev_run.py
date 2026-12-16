@@ -49,10 +49,14 @@ def main():
     out = Path(a.out) / a.sample
     out.mkdir(parents=True, exist_ok=True)
     from autoscript_tem_microscope_client.structures import Point
-    for k in ("beam_tilt", "gun_tilt", "gun_shift"):              # za.prepare leaves these (and the stigmator and the
+    for k in ("beam_tilt", "gun_tilt", "gun_shift", "image_shift"):              # za.prepare leaves these (and the stigmator and the
         setattr(m.optics.deflectors, k, Point(0, 0))              # C2 position) as the last run set them: start like
     m.optics.stigmators.condenser_stigmator = Point(0, 0)         # a freshly started twin
     m.optics.aperture_mechanisms.C2.position = Point(0, 0)
+    from autoscript_tem_microscope_client.structures import Variant
+    for prm in m.optics.alignments.get_available_parameters():
+        if "pivot" in prm.element.lower():
+            m.optics.alignments.write_parameter(prm, Variant(value_double=0.0))
     truth0 = za.prepare(m, a.sample, a.seed)
     cfg.get_value("twin.lod=" + ("meso" if a.fast else "auto"))
     print("PREPARED %s seed %d: eucZ %.2f um" % (a.sample, a.seed, truth0["eucentricZ_um"]))
@@ -61,32 +65,38 @@ def main():
         line = truth_line(m, a.sample)
         if name[0] in "12":
             t = json.loads(cfg.get_value("twin.metrics"))
-            line += " | gun tilt %.4f, walk %.0f nm/unit, beam shift %.3f, C2 stig %.3f" % (
-                t["gunTilt"], t["intensityWalk_nm"], t["beamShift"], t["c2Stig"])
+            line += " | gun tilt %.4f, walk %.0f nm/unit, beam shift %.4f, gun shift %.4f, C2 stig %.4f, pivots %.3f/%.3f, rot. centre %.2f mrad" % (
+                t["gunTilt"], t["intensityWalk_nm"], t["beamShift"], t["gunShift"], t["c2Stig"], t["pivotX"], t["pivotY"],
+                t["rotationCentre_mrad"])
         if name[0] in "567":
+            t = json.loads(cfg.get_value("twin.metrics"))
+            line += " | rot. centre %.2f mrad" % t["rotationCentre_mrad"]
             obj, d = za.object_at_centre(m, a.sample)
             if obj is not None:
                 p = sc.pos
                 mis, uvw = za.zone_misorientation(obj["R"], obj["structure"], math.degrees(p.a), math.degrees(p.b))
                 line += " | particle %.3f field, misorientation %.1f mrad %s" % (d, mis, uvw)
         print("   >>> TRUTH after %-22s %s" % (name, line))
+        if name[0] in "37":
+            last = json.loads(cfg.get_value("twin.mtruth")).get("last") or {}
+            if last.get("kind") == "image":
+                cx, cy = last["centre_nm"]
+                pos = sc.pos
+                tt = za.ms.build(a.sample).truth(cx - 60, cy - 60, cx + 60, cy + 60)
+                for q in sorted(tt.get("particles") or [], key=lambda q: math.hypot(q["x_nm"] - cx, q["y_nm"] - cy)):
+                    if za.ms.material(q["material"]).kind != "crystal":
+                        continue
+                    R = q.get("orientation_matrix")
+                    mis = za.zone_misorientation(R, za.ms.material(q["material"]).structure, math.degrees(pos.a),
+                                                 math.degrees(pos.b))[0] if R is not None else float("nan")
+                    print("       crystal at (%+.1f, %+.1f) nm from the centre, size %s, %.1f mrad from its zone axis now"
+                          % (q["x_nm"] - cx, q["y_nm"] - cy, q.get("size_nm"), mis))
 
     t0 = time.time()
     res = run_pipeline(m, a.sample, str(out), log=print, checkpoint=cp)
     secs = time.time() - t0
     r = za.score_sample(m, a.sample, res, secs)
     print("\nSCORE", json.dumps(r, default=float))
-    obj, dist = za.object_at_centre(m, a.sample)
-    if obj is not None:
-        import numpy as np
-        p = m.specimen.stage.position
-        mis, uvw = za.zone_misorientation(obj["R"], obj["structure"], math.degrees(p.a), math.degrees(p.b))
-        A = np.asarray(obj["structure"].A, float)
-        dz = za.fl.stage_rotation(math.degrees(p.a), math.degrees(p.b)) @ np.asarray(obj["R"]) @ (A.T @ np.array(uvw, float))
-        true_mis = 1e3 * math.asin(min(1.0, float(np.hypot(dz[0], dz[1]) / np.linalg.norm(dz))))
-        fixed = float(r["found"] and r["n_images"] > 0) * max(0.0, 1 - true_mis / 10) * r["focus"] * r["camera"] / (1 + secs / 1800)
-        print("CORRECTED (dev only: beam vector normalised, 0.0 mrad counted as 0): misorientation %.2f mrad, score %.3f"
-              % (true_mis, fixed))
     print("stage times", res["stages"], "| frames", res["frames"])
     (out / ("result_seed%d.json" % a.seed)).write_text(json.dumps({"score": r, "res": res}, default=float, indent=1))
 

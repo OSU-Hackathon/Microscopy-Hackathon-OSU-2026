@@ -28,7 +28,7 @@ import time
 
 import numpy as np
 from autoscript_tem_microscope_client.enumerations import CameraType, ProjectorMode
-from autoscript_tem_microscope_client.structures import Point
+from autoscript_tem_microscope_client.structures import OpticsAlignmentParameter, Point, Variant
 from scipy import ndimage as ndi
 
 from .scope import Scope
@@ -97,6 +97,29 @@ class Column:
             break
         return lit_disc(a), float(img.metadata.binary_result.pixel_size.x), a.shape[0]
 
+    def peak_fraction(self, size=512, want=2000.0):
+        """(fraction of the whole beam that falls on the brightest Flucam pixel, px, n). With the screen current this
+        gives the peak dose rate without assuming a beam shape."""
+        m = self.m
+        self.screen_in()
+        for _ in range(4):
+            img = m.acquisition.acquire_camera_image(CameraType.FLUCAM, size, self.flu_exp)
+            self.n_flu += 1
+            a = np.asarray(img.data, dtype=np.float64)
+            s = ndi.gaussian_filter(a, 1.0)
+            pk = float(s.max())
+            if pk < 0.3 * want and self.flu_exp < 1.0:
+                self.flu_exp = float(min(1.0, self.flu_exp * min(16.0, want / max(pk, 1.0))))
+                continue
+            if pk > 30000 and self.flu_exp > 0.001:
+                self.flu_exp = float(max(0.001, self.flu_exp * want / pk))
+                continue
+            break
+        tot = float(a[s > 0.03 * pk].sum())
+        if pk < 30 or tot <= 0:
+            raise AlignError("no beam on the Flucam")
+        return pk / tot, float(img.metadata.binary_result.pixel_size.x), a.shape[0]
+
     def screen_radius(self) -> float:
         """Radius of the viewing screen at the specimen (m), from the pixel size of one Flucam frame."""
         self.screen_in()
@@ -105,11 +128,39 @@ class Column:
         self.Rs = 0.5 * float(img.metadata.binary_result.pixel_size.x) * np.asarray(img.data).shape[0]
         return self.Rs
 
+    # ------------------------------------------------------------------ C2 aperture size
+    def select_c2(self, um=70.0):
+        """Choose the C2 aperture (SOP step 7). The smaller aperture passes less current: with the aligned gun the
+        150 um aperture makes the central diffraction disc too bright for a wide pattern field on the BM-Ceta
+        (1.1e5 e/px/s at 380 mm, above the damage rate; the disc does not grow with a smaller beam). Everything
+        after this is measured with the aperture chosen here."""
+        c2 = self.m.optics.aperture_mechanisms.C2
+        try:
+            aps = list(c2.apertures)
+
+            def size_um(a):
+                d = float(getattr(a, "diameter", 0) or 0)
+                if d > 0:
+                    return d * 1e6 if d < 0.5 else d
+                return float("".join(ch for ch in str(a.name) if ch.isdigit() or ch == ".") or 0)
+
+            ap = min(aps, key=lambda a: abs(size_um(a) - um))
+            before = size_um(c2.aperture)
+            if abs(size_um(ap) - before) > 1:
+                c2.aperture = ap
+            self.info["c2_aperture_um"] = size_um(ap)
+            self.sc.log("C2 aperture selected", um=size_um(ap), before_um=before)
+            return size_um(ap)
+        except Exception as e:                               # noqa: BLE001
+            raise AlignError("C2 aperture selection: %s" % str(e).strip().splitlines()[-1])
+
     # ------------------------------------------------------------------ gun tilt
-    def gun_tilt(self, h=0.15, passes=2, tol=0.004):
+    def gun_tilt(self, h=0.15, passes=2, tol=0.004, mag=7300):
         """Maximise the screen current with the gun tilt: parabola vertex of ln I along x and y (see module text)."""
         sc, defl = self.sc, self.defl
         t0 = time.time()
+        self.m.optics.projector_mode = ProjectorMode.IMAGING
+        sc.set_mag(mag)                                   # low magnification: a large part of the beam on the screen
         self.screen_in()
         g = np.array([defl.gun_tilt.x, defl.gun_tilt.y], float)
 
@@ -350,7 +401,8 @@ class Column:
         # the centring beam shift at crossover
         v0 = float(np.mean(v0xy))
         self.set_bs(c_lo + s_in * (v0 - v_lo))
-        self._ref = dict(mag=sc.mag, Rs=self.Rs, v=v_hi, track=hi["track"], walk=s_in, v0=v0)
+        self._ref = dict(mag=sc.mag, Rs=self.Rs, v=v_hi, track=hi["track"], walk=s_in, v0=v0, v_lo=v_lo,
+                         hi=hi, lo=lo, scale=scale, g=g)
         self.info["c2"] = dict(
             crossover=v0, crossover_xy=v0xy.tolist(), retractable=retractable,
             radius_nm_per_unit=(g * EDGE_TO_RADIUS * scale * 1e9).tolist(),
@@ -365,6 +417,199 @@ class Column:
                secs=round(time.time() - t0, 1), current_readings=self.n_cur - n0, flucam_frames=self.n_flu - f0)
         return v0
 
+
+    # ------------------------------------------------------------------ gun shift
+    def gun_shift(self, spot_hi=9, h=0.1, tol_nm=3.0, max_iter=3):
+        """SOP step 9: the beam must not move when the spot size changes. The centring beam shift is tracked at the
+        present spot and at spot_hi; the gun shift's response of their difference is measured with one step along
+        each axis and the correction solved. Then the beam is centred with beam shift."""
+        ref = getattr(self, "_ref", None)
+        if ref is None:
+            raise AlignError("gun shift: needs the reference beam of the C2 aperture step")
+        m, sc, defl = self.m, self.sc, self.defl
+        t0, n0 = time.time(), self.n_cur
+        spot_lo = int(m.optics.spot_size_index)
+        if spot_lo == spot_hi:
+            spot_lo = 3
+        self.screen_in()
+        m.optics.intensity = float(ref["v"])
+        track = ref["track"]
+
+        def at(sp):
+            m.optics.spot_size_index = int(sp)
+            return track.measure()
+
+        def diff():
+            cl = at(spot_lo)
+            return at(spot_hi) - cl, cl
+
+        d, c_lo = diff()
+        d0 = d
+        g0 = np.array([defl.gun_shift.x, defl.gun_shift.y], float)
+        cols = []
+        for e in ((h, 0.0), (0.0, h)):
+            defl.gun_shift = Point(float(g0[0] + e[0]), float(g0[1] + e[1]))
+            d1, _ = diff()
+            cols.append((d1 - d) / h)
+        defl.gun_shift = Point(float(g0[0]), float(g0[1]))
+        J = np.array(cols).T
+        if abs(np.linalg.det(J)) < 1e-18 or np.linalg.cond(J) > 20:
+            m.optics.spot_size_index = spot_lo
+            raise AlignError("gun shift: no clear response")
+        g = g0.copy()
+        it = 0
+        for it in range(max_iter):
+            g = np.clip(g - np.linalg.solve(J, d), -1.0, 1.0)
+            defl.gun_shift = Point(float(g[0]), float(g[1]))
+            d, c_lo = diff()
+            if np.hypot(*d) * ref["scale"] * 1e9 < tol_nm:
+                break
+        m.optics.spot_size_index = spot_lo
+        c_lo = track.measure()
+        self.set_bs(c_lo + ref["walk"] * (ref["v0"] - ref["v"]))
+        self.info["gun_shift"] = dict(shift=g.tolist(), spots=(spot_lo, spot_hi),
+                                      move_nm=(float(np.hypot(*d0) * ref["scale"] * 1e9),
+                                               float(np.hypot(*d) * ref["scale"] * 1e9)))
+        sc.log("gun shift", shift=np.round(g, 4), spot_move_nm=(round(float(np.hypot(*d0) * ref["scale"] * 1e9), 1),
+                                                                 round(float(np.hypot(*d) * ref["scale"] * 1e9), 1)),
+               spots=(spot_lo, spot_hi), iters=it + 1, secs=round(time.time() - t0, 2),
+               current_readings=self.n_cur - n0)
+        return g
+
+    # ------------------------------------------------------------------ condenser astigmatism
+    DIRS = np.array([[1.0, 0.0], [0.0, 1.0], [math.sqrt(0.5), math.sqrt(0.5)], [math.sqrt(0.5), -math.sqrt(0.5)]])
+
+    def _width(self, c, d, half, r_max, pl, n=25):
+        """10-90 % width of the flank on the + side of direction d (unit vector), the beam centred at beam shift c;
+        half: where the half-current point is expected; r_max: the largest beam radius expected (scan window)."""
+        us = np.linspace(half - 1.3 * r_max, half + 1.3 * r_max, n)
+        I = np.empty(n)
+        for i, u in enumerate(us):
+            self.set_bs(c + u * d)
+            I[i] = self.m.detectors.screen.measure_current()
+        self.n_cur += n
+        return self._flank(us, I / pl)[1]
+
+    def _astig(self, beams):
+        """Astigmatism from the beam's edge widths along 0, 90, 45 and 135 degrees at one intensity below and one
+        above crossover. The width along a direction is linear in intensity away from its focus, so the two widths
+        give the focus along that direction; the foci differ between directions by the astigmatism:
+        A = (v_0 - v_90, v_45 - v_135) = (line-focus separation) x (cos 2 theta, sin 2 theta), in intensity units.
+        Returns (A, mean focus, widths (2 x 4))."""
+        m = self.m
+        W = []
+        for v, b in beams:
+            m.optics.intensity = float(v)
+            c = b["c"]
+            self.set_bs(c)
+            pl = self.current()
+            half = float(np.mean(b["half"]))
+            r_max = 1.5 * float(b["w"].max()) * EDGE_TO_RADIUS
+            W.append([self._width(c, d, half, r_max, pl) for d in self.DIRS])
+            self.set_bs(c)
+        (v_lo, _), (v_hi, _) = beams
+        w_lo, w_hi = np.array(W[0]), np.array(W[1])
+        f = (w_lo * v_hi + w_hi * v_lo) / (w_lo + w_hi)          # focus along each direction
+        return np.array([f[0] - f[1], f[2] - f[3]]), float(f.mean()), np.array(W)
+
+    def condenser_stig(self, h=0.15, tol=6e-5, fine_mag=46000, fine_size=0.5):
+        """SOP step 10: condenser astigmatism, solved. The astigmatism vector (see _astig) is linear in the
+        stigmator; its 2x2 response is measured with one step along each axis and the correction solved.
+        Coarse pass with the wide beams of the C2 step (one correction), then a fine pass at fine_mag with two beams
+        close to crossover (10-90 % edge width fine_size of the screen radius), where the foci are read about ten
+        times finer. tol: residual line-focus separation in intensity units.
+        Leaves the reference beam of the later steps at fine_mag, and the crossover and growth of the round beam."""
+        ref = getattr(self, "_ref", None)
+        if ref is None:
+            raise AlignError("condenser stigmator: needs the reference beams of the C2 aperture step")
+        m, sc = self.m, self.sc
+        st = m.optics.stigmators
+        t0, n0, f0 = time.time(), self.n_cur, self.n_flu
+        self.screen_in()
+        # coarse: the centring values now (the gun shift step may have moved the beam)
+        beams = []
+        for v, b in ((ref["v_lo"], ref["lo"]), (ref["v"], ref["hi"])):
+            m.optics.intensity = float(v)
+            beams.append((v, dict(b, c=b["track"].measure())))
+        A, v0, W = self._astig(beams)
+        A0 = A
+        s0 = np.array([st.condenser_stigmator.x, st.condenser_stigmator.y], float)
+        cols = []
+        for e in ((h, 0.0), (0.0, h)):
+            st.condenser_stigmator = Point(float(s0[0] + e[0]), float(s0[1] + e[1]))
+            A1, _, _ = self._astig(beams)
+            cols.append((A1 - A) / h)
+        M = np.array(cols).T
+        if abs(np.linalg.det(M)) < 1e-12 or np.linalg.cond(M) > 20:
+            st.condenser_stigmator = Point(float(s0[0]), float(s0[1]))
+            raise AlignError("condenser stigmator: no clear response")
+        sg = s0 + np.array([0.0, h])                          # where the stigmator stands after the response steps
+
+        def step(sg, A, M):
+            """One solved stigmator move, then the astigmatism again and a secant (Broyden) update of the response
+            from what the move did."""
+            ds = -np.linalg.solve(M, A)
+            target = np.clip(sg + ds, -1.0, 1.0)
+            ds = target - sg
+            st.condenser_stigmator = Point(float(target[0]), float(target[1]))
+            return target, ds
+
+        # coarse: from the last response step straight to the solved value, then once more
+        A_now = A + M @ (sg - s0)
+        for _ in range(2):
+            sg, ds = step(sg, A_now, M)
+            A_new, v0, W = self._astig(beams)
+            if ds @ ds > 1e-10:
+                M = M + np.outer(A_new - A_now - M @ ds, ds) / (ds @ ds)
+            A_now = A_new
+            if np.hypot(*A_now) < 1.5e-3:
+                break
+        g_w = float((W[0] + W[1]).mean() / (beams[1][0] - beams[0][0]))     # edge-width growth per unit (beam-shift m)
+        # fine: two small beams either side of crossover at higher magnification, measured once
+        m.optics.intensity = float(v0)
+        self.set_bs(beams[1][1]["c"] + ref["walk"] * (v0 - beams[1][0]))
+        sc.set_mag(fine_mag)
+        Rs = self.screen_radius()
+        dv = fine_size * (Rs / ref["scale"]) / g_w
+        fine = []
+        for v in (v0 - dv, v0 + dv):
+            m.optics.intensity = float(v)
+            try:
+                fine.append((v, self.beam(2)))
+            except AlignError:
+                self.find_beam()
+                fine.append((v, self.beam(2)))
+        A, v0, W = self._astig(fine)
+        A_c = A
+        it = 0
+        for it in range(4):
+            if np.hypot(*A) < tol:
+                break
+            sg, ds = step(sg, A, M)
+            A_new, v0, W = self._astig(fine)
+            if ds @ ds > 1e-12:
+                M = M + np.outer(A_new - A - M @ ds, ds) / (ds @ ds)
+            A = A_new
+        # the beam is round: reference beam for the later steps, crossover and growth
+        v_lo, v_hi = fine[0][0], fine[1][0]
+        hi, lo = fine[1][1], fine[0][1]
+        scale = Rs / float(np.mean(hi["half"]))
+        g_w = float((W[0] + W[1]).mean() / (v_hi - v_lo))
+        walk = (hi["c"] - lo["c"]) / (v_hi - v_lo)
+        ref.update(mag=sc.mag, Rs=Rs, v=v_hi, v_lo=v_lo, track=hi["track"], hi=hi, lo=lo, v0=v0, scale=scale,
+                   g=np.array([g_w, g_w]), walk=walk)
+        c0 = hi["c"] + walk * (v0 - v_hi)
+        ref["c0"] = c0
+        self.set_bs(c0)
+        k_nm = float(g_w * EDGE_TO_RADIUS * scale * 1e9)
+        self.info["c2_stig"] = dict(stig=sg.tolist(), crossover=v0, radius_nm_per_unit=k_nm,
+                                    focus_separation=(float(np.hypot(*A0)), float(np.hypot(*A_c)), float(np.hypot(*A))),
+                                    residual_walk_nm_per_unit=float(np.hypot(*walk) * scale * 1e9))
+        sc.log("condenser stigmator", stig=np.round(sg, 4),
+               focus_separation=(round(float(np.hypot(*A0)), 5), round(float(np.hypot(*A_c)), 5), round(float(np.hypot(*A)), 5)),
+               crossover=round(v0, 5), radius_nm_per_unit=round(k_nm), fine_steps=it,
+               secs=round(time.time() - t0, 1), current_readings=self.n_cur - n0, flucam_frames=self.n_flu - f0)
+        return sg
 
     # ------------------------------------------------------------------ whole stage
     def _spread(self, intensity):
@@ -382,7 +627,9 @@ class Column:
         v_spread = max(float(m.optics.intensity), 0.7)
         t0 = time.time()
         ok = True
-        for name, step in (("gun tilt", self.gun_tilt), ("C2 aperture", self.c2_aperture)):
+        for name, step in (("C2 aperture size", self.select_c2), ("gun tilt", self.gun_tilt),
+                           ("C2 aperture", self.c2_aperture), ("gun shift", self.gun_shift),
+                           ("condenser stigmator", self.condenser_stig)):
             try:
                 step()
             except AlignError as e:
@@ -393,33 +640,212 @@ class Column:
                flucam_frames=self.n_flu)
         return ok
 
-    def recentre(self):
-        """Beam shift again, after the eucentric height is set: off the eucentric height the beam lands elsewhere,
-        so the centring found before no longer holds. One tracked look at the reference beam."""
+    # ------------------------------------------------------------------ after the eucentric height
+    def refresh(self, tries=2):
+        """The round beam again at the reference magnification, after the eucentric height is set: off the eucentric
+        height the beam lands elsewhere and the crossover is seen at another intensity. Two beams either side of
+        crossover give the centring beam shift, the crossover and the growth; the beam is left centred at crossover
+        and the reference beam renewed."""
         ref = getattr(self, "_ref", None)
         if ref is None:
-            return False
+            raise AlignError("refresh: no reference beam")
         m, sc = self.m, self.sc
-        v_spread = max(float(m.optics.intensity), 0.7)
         t0 = time.time()
         m.optics.projector_mode = ProjectorMode.IMAGING
         sc.set_mag(ref["mag"])
         self.Rs = ref["Rs"]
         self.screen_in()
-        m.optics.intensity = float(ref["v"])
         c_before = self.bs()
-        try:
-            c = ref["track"].measure()
-            self.set_bs(c + ref["walk"] * (ref["v0"] - ref["v"]))
-            moved = float(np.hypot(*(self.bs() - c_before)))
-            sc.log("beam re-centred", moved_nm=round(moved * 1e9), secs=round(time.time() - t0, 1))
-            ok = True
-        except AlignError as e:
-            self.set_bs(c_before)
-            sc.log("beam re-centring skipped", error=str(e))
-            ok = False
+        v0, dv = ref["v0"], ref["v"] - ref["v0"]
+        for _ in range(tries):
+            beams = []
+            for v in (v0 - dv, v0 + dv):
+                m.optics.intensity = float(v)
+                try:
+                    beams.append((v, self.beam(2)))
+                except AlignError:
+                    self.find_beam()
+                    beams.append((v, self.beam(2)))
+            (v_lo, lo), (v_hi, hi) = beams
+            f = (lo["w"] * v_hi + hi["w"] * v_lo) / (lo["w"] + hi["w"])
+            v0_new = float(f.mean())
+            moved = abs(v0_new - v0)
+            v0 = v0_new
+            if moved < 0.25 * dv:
+                break
+        scale = self.Rs / float(np.mean(hi["half"]))
+        g_w = float((lo["w"] + hi["w"]).mean() / (v_hi - v_lo))
+        c0 = 0.5 * (hi["c"] + lo["c"])                       # the two beams are symmetric about crossover
+        ref.update(v=v_hi, v_lo=v_lo, track=hi["track"], hi=hi, lo=lo, v0=v0, scale=scale, g=np.array([g_w, g_w]),
+                   walk=np.zeros(2), c0=c0)
+        self.set_bs(c0)
+        k_nm = float(g_w * EDGE_TO_RADIUS * scale * 1e9)
+        self.info["beam"] = dict(crossover=v0, radius_nm_per_unit=k_nm, beam_shift_scale=scale)
+        sc.log("beam refreshed", crossover=round(v0, 5), radius_nm_per_unit=round(k_nm),
+               moved_nm=round(float(np.hypot(*(c0 - c_before)) * scale * 1e9)), secs=round(time.time() - t0, 1))
+        return v0
+
+    def _pivot(self, axis):
+        """(get, set) of one beam-tilt pivot point (2-vector) through the vendor's alignment parameters."""
+        al = self.m.optics.alignments
+        listed = [(p.element, p.parameter) for p in al.get_available_parameters()]
+        want = "xy"[axis]
+        el = [e for e in sorted({e for e, _ in listed}) if "pivot" in e.lower() and e.lower().endswith(want)]
+        if not el:
+            raise AlignError("pivot points: the server lists no pivot-point parameter for %s" % want)
+        names = {p.lower(): p for e, p in listed if e == el[0]}
+        px, py = OpticsAlignmentParameter(el[0], names["x"]), OpticsAlignmentParameter(el[0], names["y"])
+
+        def get():
+            return np.array([al.read_parameter(px).value_double, al.read_parameter(py).value_double], float)
+
+        def set_(p):
+            al.write_parameter(px, Variant(value_double=float(p[0])))
+            al.write_parameter(py, Variant(value_double=float(p[1])))
+        return get, set_
+
+    def pivot_points(self, w=0.5e-3, w_fine=2.5e-3, hp=0.3, tol_nm=1.0):
+        """SOP step 13: beam-tilt pivot points. With the pivot point off, a beam tilt also shifts the beam. The beam
+        is tracked at +w and -w of beam tilt along one axis; the pivot point's 2x2 response of that movement is
+        measured with one step along each of its components and the correction solved, first with a small wobble
+        (the beam stays on its flanks), then with a larger one. Needs the eucentric focus (off focus a tilt moves the
+        beam's image as well). tol_nm: residual beam movement per mrad."""
+        ref = getattr(self, "_ref", None)
+        if ref is None:
+            raise AlignError("pivot points: no reference beam")
+        m, sc, defl = self.m, self.sc, self.defl
+        t0, n0 = time.time(), self.n_cur
+        self.screen_in()
+        m.optics.intensity = float(ref["v"])
+        track = ref["track"]
+        track.measure()
+        bt0 = np.array([defl.beam_tilt.x, defl.beam_tilt.y], float)
+        nm = ref["scale"] * 1e9
+
+        def move(axis, w):
+            """Half the beam's movement between +w and -w of beam tilt along axis (beam-shift m)."""
+            e = np.zeros(2)
+            e[axis] = w
+            defl.beam_tilt = Point(*(bt0 + e))
+            cp = track.measure()
+            defl.beam_tilt = Point(*(bt0 - e))
+            cm = track.measure()
+            defl.beam_tilt = Point(*bt0)
+            return (cp - cm) / 2
+
+        out = {}
+        for axis in (0, 1):
+            get, set_ = self._pivot(axis)
+            p0 = get()
+            d = move(axis, w)
+            d_start = float(np.hypot(*d) / (w * 1e3) * nm)
+            cols = []
+            for e in ((hp, 0.0), (0.0, hp)):
+                set_(p0 + np.array(e))
+                cols.append((move(axis, w) - d) / hp)
+            K = np.array(cols).T                             # movement at wobble w per pivot unit
+            if abs(np.linalg.det(K)) < 1e-30 or np.linalg.cond(K) > 20:
+                set_(p0)
+                raise AlignError("pivot points: no clear response (%s)" % "xy"[axis])
+            p = p0 - np.linalg.solve(K, d)
+            set_(p)
+            for _ in range(2):                               # larger wobble: finer
+                d = move(axis, w_fine)
+                if np.hypot(*d) / (w_fine * 1e3) * nm < tol_nm:
+                    break
+                p = p - np.linalg.solve(K * (w_fine / w), d)
+                set_(p)
+            out["xy"[axis]] = (d_start, float(np.hypot(*d) / (w_fine * 1e3) * nm))
+        c = track.measure()
+        self.set_bs(c + ref["walk"] * (ref["v0"] - ref["v"]))
+        self.info["pivot_points"] = dict(move_nm_per_mrad=out)
+        sc.log("pivot points", move_nm_per_mrad_x=np.round(out["x"], 2), move_nm_per_mrad_y=np.round(out["y"], 2),
+               secs=round(time.time() - t0, 2), current_readings=self.n_cur - n0)
+        return out
+
+    def after_height(self):
+        """Steps that need the eucentric focus: the beam again (centre, crossover), then the pivot points (SOP 13).
+        The rotation centre (SOP 14) is set in the nano-beam stage, where a diffraction pattern reads the beam tilt
+        to ~0.02 mrad (the vendor's RunRotationCenterAlignment made it worse on the twin: 2.2 -> 5.3 mrad).
+        Leaves imaging mode with the screen up and the beam spread as it was."""
+        m, sc = self.m, self.sc
+        v_spread = max(float(m.optics.intensity), 0.7)
+        mag0 = sc.mag
+        t0 = time.time()
+        ok = True
+        for name, step in (("beam refresh", self.refresh), ("pivot points", self.pivot_points)):
+            try:
+                step()
+            except AlignError as e:
+                ok = False
+                sc.log("alignment step skipped", step=name, error=str(e))
         self._spread(v_spread)
+        sc.set_mag(mag0)
+        sc.log("column aligned (after height)", ok=ok, secs=round(time.time() - t0, 1))
         return ok
+
+    # ------------------------------------------------------------------ nano-beam
+    def nano_beam(self, spot=9, radius_nm=20.0, mag=None, tol=0.1):
+        """A round beam of radius_nm at the working magnification, centred on the screen, by screen current: the
+        crossover and the growth per unit of intensity are known from the alignment, so the intensity is set directly
+        and trimmed from the measured size. Also the camera's view of beam shift (for aiming the beam at a particle
+        seen on the camera), from two Flucam frames.
+        Returns dict(v, r_nm, c (centring beam shift), scale, track, aim (beam shift m per camera (col, row) m))."""
+        ref = getattr(self, "_ref", None)
+        if ref is None:
+            raise AlignError("nano-beam: the column alignment has not run")
+        m, sc = self.m, self.sc
+        t0, n0, f0 = time.time(), self.n_cur, self.n_flu
+        m.optics.projector_mode = ProjectorMode.IMAGING
+        if mag is not None:
+            sc.set_mag(mag)
+        m.optics.spot_size_index = int(spot)
+        k = float(ref["g"].mean()) * EDGE_TO_RADIUS * ref["scale"]           # radius m per unit of intensity
+        target = radius_nm * 1e-9
+        v = ref["v0"] + target / k
+        self.set_bs(ref.get("c0", self.bs()))
+        Rs = self.screen_radius()
+        b, r = None, 0.0
+        for _ in range(4):
+            m.optics.intensity = float(v)
+            try:
+                b = self.beam(2)
+            except AlignError:
+                self.find_beam()
+                b = self.beam(2)
+            scale = Rs / float(np.mean(b["half"]))
+            r = float(b["w"].mean()) * EDGE_TO_RADIUS * scale
+            if abs(r - target) < tol * target:
+                break
+            v = v + (target - r) / k                         # the size is linear in intensity with slope k
+        c = b["c"]
+        # the camera's view of the beam shift: where the disc goes on the Flucam for a step along x and along y
+        step = 0.35 * Rs / scale
+        d0, px, n = self.look()
+        cols = []
+        if d0 is not None:
+            for e in ((step, 0.0), (0.0, step)):
+                self.set_bs(c + np.array(e))
+                d1, _, _ = self.look()
+                if d1 is None:
+                    cols = []
+                    break
+                cols.append([(d1["col"] - d0["col"]) * px / step, (d1["row"] - d0["row"]) * px / step])
+        self.set_bs(c)
+        aim = None
+        if len(cols) == 2:
+            Jc = np.array(cols).T                            # camera (col, row) m per m of beam shift
+            if abs(np.linalg.det(Jc)) > 0.05:
+                aim = np.linalg.inv(Jc)
+        off = None if d0 is None else ((d0["col"] - (n - 1) / 2) * px * 1e9, (d0["row"] - (n - 1) / 2) * px * 1e9)
+        out = dict(v=float(v), r_nm=r * 1e9, c=c.copy(), scale=scale, track=b["track"], aim=aim, Rs=Rs, spot=int(spot),
+                   mag=sc.mag, w_nm=(b["w"] * EDGE_TO_RADIUS * scale * 1e9).tolist())
+        self.info["nano_beam"] = dict(intensity=float(v), radius_nm=r * 1e9, radius_xy_nm=out["w_nm"],
+                                      flucam_offset_nm=off)
+        sc.log("nano-beam", intensity=round(float(v), 5), radius_nm=round(r * 1e9, 1), radius_xy_nm=np.round(out["w_nm"], 1),
+               flucam_offset_nm=None if off is None else np.round(off, 1), aim=aim is not None,
+               secs=round(time.time() - t0, 1), current_readings=self.n_cur - n0, flucam_frames=self.n_flu - f0)
+        return out
 
 
 class BeamTrack:

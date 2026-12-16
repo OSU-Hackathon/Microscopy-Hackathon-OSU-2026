@@ -21,7 +21,7 @@ from zalib.scope import Scope  # noqa: E402
 m = za.connect(port=int(os.environ.get("TWIN_PORT", 7524)))
 cfg = m.service.autoscript.server.configuration
 seed = int(os.environ.get("SEED", 11))
-steps = sys.argv[1:] or ["gun", "c2"]
+steps = sys.argv[1:] or ["gun", "c2", "gshift", "stig"]
 for k in ("beam_tilt", "beam_shift", "gun_tilt", "gun_shift"):
     setattr(m.optics.deflectors, k, Point(0, 0))
 m.optics.stigmators.condenser_stigmator = Point(0, 0)
@@ -60,6 +60,12 @@ if "c2" in steps:
                 v, (d["col"] - (n - 1) / 2) * px * 1e9, (d["row"] - (n - 1) / 2) * px * 1e9,
                 0.5 * (d["rmaj"] + d["rmin"]) * px * 1e9, " (cut)" if d["cut"] else ""))
     t0 = time.time() - t1
+if "gshift" in steps:
+    col.gun_shift()
+    truth("gun shift")
+if "stig" in steps:
+    col.condenser_stig()
+    truth("C2 stig")
 print("stage 1 time %.1fs, flucam frames %d" % (time.time() - t0, col.n_flu))
-print(json.dumps(col.info, indent=1, default=float))
+print("INFO", json.dumps(col.info, default=float))
 m.detectors.screen.retract()

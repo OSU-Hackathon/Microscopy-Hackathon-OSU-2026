@@ -356,6 +356,8 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
             return False
         for mg in mags:                                # an intermediate miss is not fatal: the next one looks again
             recenter(sc, cal, mg)
+            if mg == mags[0] and getattr(sc, "J_is", None) is None:
+                calibrate_image_shift(sc, mg)             # for the final centring; needs contrast, so here
         ok = recenter_fine(sc, cal, final_mag, tol=tol) is True
         if ok:
             return True
@@ -364,6 +366,150 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
         f = sc.acquire(256, 0.05)
         sc.move_xy_rel(0.6 * 256 * f.px, 0.0)
     return False
+
+
+# ---------------------------------------------------------------- 4 fine height on the particle (SOP 17)
+def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=3.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9):
+    """Eucentric height (= focus) on the centred particle at high magnification, where a few nm of height show.
+    Frames at alpha - d, alpha + d and alpha - d again: the walk between the first two is z x (sin(a + d) -
+    sin(a - d)); the third frame measures the drift (the specimen settles after stage moves) and takes it out.
+    The height is corrected with stage Z. Returns the height found (m) or None."""
+    sc.set_mag(mag)
+    M = cal.get(size)
+    uy = M[:, 1] / np.linalg.norm(M[:, 1])
+    df0 = sc.defocus
+    sc.defocus = df0 + particle_defocus(mag)
+    a0 = sc.pos.a
+    d = math.radians(d_deg)
+    try:
+        frames = []
+        for a in (a0 - d, a0 + d, a0 - d):
+            sc.tilt_to(a=a)
+            f = sc.acquire(size, exposure)
+            frames.append((f, time.time()))
+        sc.tilt_to(a=a0)
+    finally:
+        sc.defocus = df0
+    (f1, t1), (f2, t2), (f3, t3) = frames
+    d12, q12 = shift(f1.data, f2.data)
+    d13, q13 = shift(f1.data, f3.data)
+    drift = np.asarray(d13) / max(t3 - t1, 1e-3)                      # px per s
+    walk = (np.asarray(d12) - drift * (t2 - t1)) * f1.px
+    z = WALK_SIGN * float(walk @ uy) / (math.sin(a0 + d) - math.sin(a0 - d))
+    ok = q12 >= q_min and q13 >= q_min and abs(z) < z_max
+    sc.log("fine height", mag=mag, z_nm=round(z * 1e9, 1), walk_nm=walk * 1e9, drift_nm_s=drift * f1.px * 1e9,
+           q=(round(q12, 1), round(q13, 1)), applied=ok)
+    if not ok:
+        return None
+    sc.move_z(sc.pos.z - z)
+    return z
+
+
+# ---------------------------------------------------------------- image shift: response and use
+def calibrate_image_shift(sc: Scope, mag=94000, size=512, exposure=0.3, step=300e-9):
+    """2x2 response of the picture to the image shift (camera (col, row) m per m of image shift; on the twin about
+    0.2 with a rotation), from how the whole picture moves for one step along each axis (phase correlation), at a
+    magnification with plenty of contrast. Kept in sc.J_is. The image shift is left as it was."""
+    from autoscript_tem_microscope_client.structures import Point
+    sc.set_mag(mag)
+    defl = sc.m.optics.deflectors
+    df0 = sc.defocus
+    sc.defocus = df0 + particle_defocus(mag)
+    i0 = np.array([defl.image_shift.x, defl.image_shift.y], float)
+    try:
+        f0 = sc.acquire(size, exposure)
+        cols, qs = [], []
+        for e in ((step, 0.0), (0.0, step)):
+            defl.image_shift = Point(float(i0[0] + e[0]), float(i0[1] + e[1]))
+            f1 = sc.acquire(size, exposure)
+            d, q = shift(f0.data, f1.data)                       # (row, col) px the picture moved
+            cols.append(np.array([d[1], d[0]]) * f0.px / step)
+            qs.append(q)
+    finally:
+        defl.image_shift = Point(float(i0[0]), float(i0[1]))
+        sc.defocus = df0
+    J = np.array(cols).T
+    gain = math.sqrt(abs(np.linalg.det(J)))
+    ok = min(qs) >= 8 and 0.03 < gain < 3 and np.linalg.cond(J) < 2
+    sc.J_is = J if ok else None
+    sc.log("image shift response", gain=round(float(gain), 3), q=np.round(qs, 1), ok=ok)
+    return ok
+
+
+def shift_image(sc: Scope, offset_m, max_m=80e-9):
+    """Move the picture so that the point now at offset_m = (col, row) m from the frame centre comes to the
+    centre, with the image shift (response sc.J_is). True when done."""
+    from autoscript_tem_microscope_client.structures import Point
+    J = getattr(sc, "J_is", None)
+    off = np.array(offset_m, float)
+    if J is None or not np.isfinite(off).all() or np.hypot(*off) > max_m:
+        sc.log("image shift: not applied", offset_nm=off * 1e9, calibrated=J is not None)
+        return False
+    defl = sc.m.optics.deflectors
+    d = -np.linalg.solve(J, off)
+    defl.image_shift = Point(float(defl.image_shift.x + d[0]), float(defl.image_shift.y + d[1]))
+    sc.log("image shift: crystal to the centre", offset_nm=off * 1e9, image_shift_nm=d * 1e9)
+    return True
+
+
+# ---------------------------------------------------------------- 6c final centring with image shift
+def centre_with_image_shift(sc: Scope, mag=330000, size=512, exposure=0.3, step=60e-9, tol_nm=2.0, max_iter=3,
+                            max_r_frac=0.35, target_m=(0.0, 0.0)):
+    """Bring the particle onto the frame centre (or to target_m = (col, row) m from it) with the image shift: stage
+    moves of 10-20 nm do not settle, the image shift is exact. Its 2x2 response (picture m per m of image shift; on
+    the twin about 0.2 with a rotation) is measured with one step along each axis from how the whole picture moves
+    (phase correlation). Returns the particle's last offset from the target (m) or None."""
+    from autoscript_tem_microscope_client.structures import Point
+    sc.set_mag(mag)
+    defl = sc.m.optics.deflectors
+    df0 = sc.defocus
+    sc.defocus = df0 + particle_defocus(mag)
+    tgt = np.array(target_m, float)
+
+    def where(f):
+        n = f.data.shape[0]
+        blobs = [b for b in find_particles(f.data, f.px * 1e9, dmin_nm=3.0, dmax_nm=120.0, mode="energy")
+                 if math.hypot(b.row - n / 2, b.col - n / 2) < max_r_frac * n and b.size_px * f.px * 1e9 >= 5.0]
+        if not blobs:
+            return None
+        b = min(blobs, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5)
+        return np.array([(b.col - n / 2) * f.px, (b.row - n / 2) * f.px])
+
+    try:
+        f0 = sc.acquire(size, exposure)
+        p0 = where(f0)
+        if p0 is None:
+            sc.log("image-shift centring: no particle")
+            return None
+        i0 = np.array([defl.image_shift.x, defl.image_shift.y], float)
+        cols, qs = [], []
+        for e in ((step, 0.0), (0.0, step)):
+            defl.image_shift = Point(float(i0[0] + e[0]), float(i0[1] + e[1]))
+            f1 = sc.acquire(size, exposure)
+            d, q = shift(f0.data, f1.data)                       # (row, col) px the picture moved
+            cols.append(np.array([d[1], d[0]]) * f0.px / step)
+            qs.append(q)
+        defl.image_shift = Point(float(i0[0]), float(i0[1]))
+        J = np.array(cols).T                                     # picture (col, row) m per m of image shift
+        gain = math.sqrt(abs(np.linalg.det(J)))
+        if min(qs) < 6 or not 0.03 < gain < 3 or np.linalg.cond(J) > 5:
+            sc.log("image-shift centring: no clear response", J=np.round(J, 3), q=np.round(qs, 1))
+            return p0 - tgt
+        ish, p = i0.copy(), p0
+        for _ in range(max_iter):
+            ish = ish - np.linalg.solve(J, p - tgt)
+            defl.image_shift = Point(float(ish[0]), float(ish[1]))
+            p_new = where(sc.acquire(size, exposure))
+            if p_new is None:
+                break
+            p = p_new
+            if np.hypot(*(p - tgt)) * 1e9 < tol_nm:
+                break
+        sc.log("image-shift centring", start_nm=p0 * 1e9, end_nm=p * 1e9, target_nm=tgt * 1e9,
+               image_shift_nm=(ish - i0) * 1e9, gain=round(float(gain), 3))
+        return p - tgt
+    finally:
+        sc.defocus = df0
 
 
 # ---------------------------------------------------------------- 7 HRTEM

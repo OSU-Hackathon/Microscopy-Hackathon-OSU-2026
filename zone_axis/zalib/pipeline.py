@@ -24,29 +24,49 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
         return out
 
     stage("0_safe_start", S.safe_start, sc)
-    # 1: column alignment by screen current: gun tilt (twice or more the current), C2 aperture (the beam no longer
-    # walks with intensity) and beam shift. About 6 s.
+    # 1: column alignment by screen current, in the order of the twin's alignment procedure (SOP 6, 8, 9, 10): gun
+    # tilt, C2 aperture and beam shift, gun shift, condenser astigmatism. About 15 s.
     col = Column(sc)
     stage("1_align_column", col.run)
-    # 2: height first. At the start the specimen can be tens of um from focus; the walk under tilt at 9.5 and 23 kx
-    # (with contrast defocus) brings it to the eucentric height within a few tens of nm.
+    # 2: height (SOP 12). At the start the specimen can be tens of um from focus; the walk under tilt at 9.5 and
+    # 23 kx (with contrast defocus) brings it to the eucentric height within a few tens of nm.
     stage("2_eucentric_height", S.eucentric_height, sc, cal)
-    # off the eucentric height the beam landed elsewhere: centre it again now that the height is right
-    stage("2b_recentre_beam", col.recentre)
-    # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
-    found = stage("3_find_and_centre", S.find_and_centre, sc, cal)
-    if not found:
-        sc.log("no particle centred")
-    # 4: fine height on the particle itself: not yet (the walk at 23 kx is within ~50 nm)
-    # 5/6: nano-beam diffraction on the particle and the zone-axis tilt (diffraction.py, nanobeam.py)
-    if found:
-        nb = NanoBeam(sc, recentre=lambda: S.recenter_fine(sc, cal, 330000) is True)
-        res["zone_axis"] = stage("5_6_zone_axis", nb.run)
+    # what needs the eucentric focus: the beam again (centre, crossover), pivot points (SOP 13)
+    stage("2b_align_after_height", col.after_height)
+    # 3-6 for up to three particles: a blob that turns out to hold more than one crystal is left for another one
+    nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, 330000, tol=0.12) is True)
+    for attempt in range(3):
+        # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
+        found = stage("3_find_and_centre" + ("" if attempt == 0 else "_%d" % attempt), S.find_and_centre, sc, cal)
+        if not found:
+            sc.log("no particle centred")
+            break
+        # 4: fine height on the particle (SOP 17: focus at high magnification): the walk at 23 kx leaves ~20 nm
+        if attempt == 0:
+            stage("4_fine_height", S.fine_height, sc, cal)
+        # 5/6: nano-beam diffraction on the particle (rotation centre from the pattern, SOP 14), zone-axis tilt.
+        # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
+        res["zone_axis"] = stage("5_6_zone_axis" + ("" if attempt == 0 else "_%d" % attempt), nb.run)
         res["patterns"] = nb.n_patterns
-        stage("6b_recenter", S.recenter_fine, sc, cal, 330000)
+        if nb.status != "cluster":
+            break
+        sc.set_mag(46000)                                # away from the cluster, then search again
+        f = sc.acquire(256, 0.05)
+        sc.move_xy_rel(0.6 * 256 * f.px, 0.3 * 256 * f.px)
+    if found:
+        cam = getattr(sc, "crystal_cam_m", None)
+        done = False
+        if cam is not None:
+            # the aligned crystal sat under the beam: bring that point of the picture to the centre (image shift)
+            done = stage("6b_centre_crystal", S.shift_image, sc, cam)
+        if not done:
+            # no crystal position from the beam: centre the blob seen in the image instead
+            stage("6b_recenter", S.recenter_fine, sc, cal, 330000)
+            stage("6c_centre_image_shift", S.centre_with_image_shift, sc)
     # 7: HRTEM at Scherzer defocus relative to eucentric focus
     path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample)
     res["images"].append(path)
     res["frames"] = sc.n_frames
+    res["alignment"] = col.info
     res["log"] = sc.history
     return res
