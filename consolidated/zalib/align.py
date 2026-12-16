@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import time
+from pathlib import Path
 
 import numpy as np
 from autoscript_tem_microscope_client.enumerations import CameraType, ProjectorMode
@@ -718,7 +719,10 @@ class Column:
         try:                                                 # with the beam spread again (SOP 16)
             self.objective_aperture()
         except (AlignError, Exception) as e:                 # noqa: BLE001
-            sc.log("alignment step skipped", step="objective aperture", error=str(e))
+            import traceback
+            tb = traceback.extract_tb(e.__traceback__)
+            sc.log("alignment step skipped", step="objective aperture", error="%s: %s" % (type(e).__name__, e),
+                   where=["%s:%d" % (Path(f.filename).name, f.lineno) for f in tb[-3:]])
         self._spread(v_spread)
         sc.log("column aligned", ok=ok, secs=round(time.time() - t0, 1), current_readings=self.n_cur,
                flucam_frames=self.n_flu)

@@ -65,29 +65,35 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
     # (it does not lie flat), is left for another one
     nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True)
     nb.lattices = lattices_for(sample)                # the indexed fallback (Xiangchao): phases by specimen name
-    for attempt in range(N_PARTICLES):
-        # prior check (state, and the beam current against the reference; the column again once if it moved)
-        check_state(sc, col, "particle search", current=True, realign=col.run)
-        # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
-        found = stage("3_find_and_centre" + ("" if attempt == 0 else "_%d" % attempt), S.find_and_centre, sc, cal)
-        if not found:
-            sc.log("no particle centred")
-            break
-        # 4: fine height on the particle (SOP 17: focus at high magnification): the walk at 23 kx leaves ~20 nm
-        if attempt == 0:
-            stage("4_fine_height", S.fine_height, sc, cal)
-        # 5/6: nano-beam diffraction on the particle (rotation centre from the pattern, SOP 14), zone-axis tilt.
-        # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
-        nb.last_attempt = attempt == N_PARTICLES - 1
-        check_state(sc, col, "zone axis")
-        res["zone_axis"] = stage("5_6_zone_axis" + ("" if attempt == 0 else "_%d" % attempt), nb.run)
-        res["patterns"] = nb.n_patterns
-        if nb.status == "ok" or nb.last_attempt:
-            break                                        # aligned, or the last one: its picture is taken as it is
-        sc.log("particle given up", reason=nb.status, attempt=attempt)   # a cluster, or no zone axis within reach
-        sc.set_mag(46000)                                # a whole field away (the stage moves 0.5-1.0 of what it is
-        f = sc.acquire(256, 0.05)                        # asked: less would leave this particle in the next search)
-        sc.move_xy_rel(1.3 * 256 * f.px, 0.0)
+    def compact_search():
+        found = False
+        for attempt in range(N_PARTICLES):
+            # prior check (state, and the beam current against the reference; the column again once if it moved)
+            check_state(sc, col, "particle search", current=True, realign=col.run)
+            # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
+            found = stage("3_find_and_centre" + ("" if attempt == 0 else "_%d" % attempt), S.find_and_centre, sc, cal)
+            if not found:
+                sc.log("no particle centred")
+                break
+            # 4: fine height on the particle (SOP 17: focus at high magnification): the walk at 23 kx leaves ~20 nm
+            if attempt == 0:
+                stage("4_fine_height", S.fine_height, sc, cal)
+            # 5/6: nano-beam diffraction on the particle (rotation centre from the pattern, SOP 14), zone-axis tilt.
+            # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
+            nb.last_attempt = attempt == N_PARTICLES - 1
+            check_state(sc, col, "zone axis")
+            res["zone_axis"] = stage("5_6_zone_axis" + ("" if attempt == 0 else "_%d" % attempt), nb.run)
+            res["patterns"] = nb.n_patterns
+            if nb.status == "ok" or nb.last_attempt:
+                break                                        # aligned, or the last one: its picture is taken as it is
+            sc.log("particle given up", reason=nb.status, attempt=attempt)   # a cluster, or no zone axis within reach
+            sc.set_mag(46000)                                # a whole field away (the stage moves 0.5-1.0 of what it is
+            f = sc.acquire(256, 0.05)                        # asked: less would leave this particle in the next search)
+            sc.move_xy_rel(1.3 * 256 * f.px, 0.0)
+        return found
+
+    needle_first = bool(S.PROFILE.get("needle_first"))
+    found = False if needle_first else compact_search()
     needle = None
     if not found:
         # no compact particle anywhere: needles or rods (a straight dark line many times longer than wide). Its
@@ -116,6 +122,9 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
             if path:
                 res["images"].append(path)
+    if needle is None and needle_first:
+        sc.log("no needle found; the compact-particle search instead")
+        found = compact_search()
     if found:
         spec = getattr(sc, "crystal_spec_m", None)
         done = False

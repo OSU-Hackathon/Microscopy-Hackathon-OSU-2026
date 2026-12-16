@@ -93,6 +93,20 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
             px_nm = f.px * 1e9
             nd = find_needles(f.data, px_nm)
             o = pick_needle(nd, n, like)
+            if o is None and like is not None:
+                # the chosen needle not recognised (after the zone-axis tilts it can look shorter, or broken up by
+                # diffraction contrast): a piece along the same direction near the centre. Another needle (other
+                # direction, or far) is not taken: then nothing moves (the needle was centred before the tilts)
+                c = [x for x in nd if is_needle(x, min_len_nm=120.0, min_contrast=4.0)
+                     and abs(float(x["u"] @ like["u"])) > 0.97
+                     and math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2) * px_nm < 0.6 * like["L_nm"]]
+                o = min(c, key=lambda x: math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2)) if c else None
+                if o is None:
+                    sc.log("needle: the chosen one not recognised; left where it was centred", look=it,
+                           objects=len(nd))
+                    return best
+                sc.log("needle: the chosen one not recognised; a piece along it near the centre", look=it,
+                       length_nm=round(o["L_nm"]))
             if o is None and like is None and it == 0:
                 # none whole: go to the longest piece first, the next look has all of it
                 c = [x for x in nd if is_needle(x, min_len_nm=200.0)]

@@ -249,7 +249,8 @@ class NanoBeam:
             N.row_search(self, needle)
             N.across(self, needle, half_nm=24.0)             # the rotation may have moved it a little
             ok = self.zone_axis(prior_zero=False)
-            poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis())
+            poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis()
+                           or self.composite_off_axis())
             if not ok or poor:
                 ok, poor = self.rescue(ok, poor)
             if ok:
@@ -285,6 +286,27 @@ class NanoBeam:
             if z is not None and (best is None or z[1] < best[1]):
                 best = (z[0], z[1], L)
         return best
+
+    def composite_off_axis(self, max_cost=0.8) -> bool:
+        """For a specimen with an epitaxial shell (index.CompositeLattice): josh's loop locks the strong shell
+        lattice, whose axes need not be axes of the scored core. A fit of the pattern here with both phases (one
+        orientation) gives the nearest core axis: True when it is more than ok_mrad away."""
+        Ls = [L for L in self.lattices if getattr(L, "composite", False)]
+        if not Ls or self.ref_basis is None:
+            return False
+        sc = self.sc
+        t0_nm = float(getattr(sc, "particle_size_nm", None) or 12.0)
+        try:
+            r = X.fit_views([self.index_view()], Ls, self.lam * 1e9, t0_nm, log=sc.log)
+        except Exception as e:                               # a fit that fails says nothing either way
+            sc.log("composite check failed", error=str(e))
+            return False
+        if r is None or r["cost"] > max_cost:
+            return False
+        off = r["mis_mrad"] > self.ok_mrad
+        sc.log("composite check", zone=r["zone"], mis_mrad=round(r["mis_mrad"], 1), off_axis=off)
+        self.composite_fit = r
+        return off
 
     def sparse_axis(self) -> bool:
         """True when the locked lattice is that of a high-index zone axis (see min_nodes): its cell leaves fewer
@@ -817,7 +839,8 @@ class NanoBeam:
         self.diffraction_mode()
         self.ref_basis, self.status = None, "none"
         ok2 = self.zone_axis(prior_zero=False, far_ok=False)
-        poor2 = ok2 and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis())
+        poor2 = ok2 and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis()
+                         or self.composite_off_axis())
         if ok2 and not poor2:
             sc.log("index rescue: done", zone=zone, best_mis_mrad=round(self.best_mis * 1e3, 2))
             return True, False
@@ -951,7 +974,8 @@ class NanoBeam:
             ok = self.zone_axis()
             # a tilt whose last good measurement is still several mrad off is not an aligned crystal (lost on the
             # way, or two crystals): the caller takes another particle while it has attempts left
-            poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis())
+            poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis()
+                           or self.composite_off_axis())
             if not ok or poor:
                 ok, poor = self.rescue(ok, poor)
             if ok and not (poor and not self.last_attempt):

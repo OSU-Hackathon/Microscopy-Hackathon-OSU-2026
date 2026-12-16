@@ -365,21 +365,57 @@ CELLS["Fe2O3"] = ((0.50356, 0.50356, 1.37489, 90, 90, 120), [
     (8, 0.9726, 0.6392, 0.0833), (8, 0.0274, 0.6667, 0.4167), (8, 0.3333, 0.3608, 0.4167),
     (8, 0.6392, 0.9726, 0.4167)])
 SAMPLE_PHASES["MgO_small_cubes"] = ["MgO"]
+# FeOx: the twin grows the FeO shell epitaxially, with the core's orientation matrix (Cartesian frames equal), and
+# scores the Fe2O3 core. The FeO reflections are the strong ones (76 % of the particle's volume): josh's lattice
+# lock aligns to an FeO axis, and FeO [110] or [111] is no low-index hematite axis (86-194 mrad from one in the
+# sweep). One composite lattice: both phases' reflections with one orientation, zone axes those of hematite.
+# Tried in the sweep fixes and NOT used: with only 3-7 spots per pattern the fit from scratch does not find the
+# orientation, and even the true orientation (ground-truth probe, scripts_dev/probe_feox_fit.py) costs 1.2, above
+# the 0.8 trust limit, while each composite fit took 50-230 s. The separate phases are used instead.
 SAMPLE_PHASES["FeOx_core_shell"] = ["Fe2O3", "FeO"]
+COMPOSITES = {"FeOx": dict(zones="Fe2O3", parts=(("FeO", 0.76), ("Fe2O3", 0.24)))}
 SAMPLE_PHASES["nanotubes_on_lacey"] = []             # graphite tubes: no point-pattern indexing (josh's loop only)
+
+
+class CompositeLattice:
+    """Phases grown on one another with one orientation (an epitaxial shell): the reflections of all of them (the
+    amplitude of each scaled by its volume fraction per unit-cell volume), the zone axes of one (the scored core).
+    hkl is None: zone_from_basis (exact indexing of a locked lattice) does not apply to a mixture."""
+    composite = True
+
+    def __init__(self, name, zones, parts):
+        zl = _lattice(zones)
+        self.name, self.A, self.B, self.uvw, self.Ud = name, zl.A, zl.B, zl.uvw, zl.Ud
+        G, F = [], []
+        for n, frac in parts:
+            L = _lattice(n)
+            w = frac / abs(float(np.linalg.det(L.A)))
+            G.append(L.G); F.append(L.F * w)
+        self.G = np.concatenate(G)
+        self.F = np.concatenate(F)
+        self.F = self.F / self.F.max() * 100.0
+        self.g = np.linalg.norm(self.G, axis=1)
+        self.hkl = None
+        # starting orientations from the strong phase alone (few pairs of matching reflections; every one of its
+        # symmetry-equivalent settings is a different orientation of the other phase and is tried)
+        self.start = _lattice(parts[0][0])
 
 
 _LAT: dict = {}
 
 
+def _lattice(n):
+    if n not in _LAT:
+        if n in COMPOSITES:
+            _LAT[n] = CompositeLattice(n, **COMPOSITES[n])
+        else:
+            _LAT[n] = Lattice(n, f_rel_min=0.2 if n == "Fe2O3" else 0.0)
+    return _LAT[n]
+
+
 def lattices_for(sample: str | None):
     """The phases of a specimen (by its name), built once."""
-    out = []
-    for n in SAMPLE_PHASES.get(sample or "", []):
-        if n not in _LAT:
-            _LAT[n] = Lattice(n, f_rel_min=0.2 if n == "Fe2O3" else 0.0)
-        out.append(_LAT[n])
-    return out
+    return [_lattice(n) for n in SAMPLE_PHASES.get(sample or "", [])]
 
 
 def pattern_view(data, cb, rad_per_px, tau=None, tilt=(0.0, 0.0)):
@@ -422,8 +458,9 @@ def fit_views(views, lattices, lam_nm, t0_nm, log=None, carry=()):
         starts = list(carried)
         for v, T in [(v0, np.eye(3))] + list(zip(views[1:], Ts)):
             sp = v["spots"]
-            s_ = start_orientations(sp, lam_nm, L) or start_orientations(sp, lam_nm, L, n_strong=8, tol_len=0.08,
-                                                                          tol_ang=6.0)
+            SL = getattr(L, "start", L)
+            s_ = start_orientations(sp, lam_nm, SL) or start_orientations(sp, lam_nm, SL, n_strong=8, tol_len=0.08,
+                                                                           tol_ang=6.0)
             starts += [T.T @ R for R in s_]
         if not starts:
             continue
@@ -481,6 +518,8 @@ def zone_from_basis(L, basis_rad, lam_nm, tol_len=0.04, tol_ang=3.0):
     """The zone axis [uvw] of a locked 2-D lattice (josh's reduced basis, two rows in rad from the lattice origin):
     the reflections of the phase matching both lengths and the angle, zone = h1 x h2 (direct-lattice indices),
     reduced. Returns (uvw, max |index|) with the lowest-index match, or None. Exact at a zone axis, no fit."""
+    if getattr(L, "hkl", None) is None:
+        return None
     b = np.asarray(basis_rad, float) * 1e-0
     g1, g2 = (np.hypot(*b[0]) / (lam_nm * 1e-9)) * 1e-9, (np.hypot(*b[1]) / (lam_nm * 1e-9)) * 1e-9   # 1/nm
     ang = math.degrees(math.acos(np.clip(b[0] @ b[1] / (np.hypot(*b[0]) * np.hypot(*b[1])), -1, 1)))

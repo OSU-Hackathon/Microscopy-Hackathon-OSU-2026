@@ -306,7 +306,11 @@ def autofocus(sc: Scope, stage_z=True, size=512, exposure=1.0, max_change=20e-6)
 # nm) misses are listed. Ag_nanoprisms: 60 nm plates 8 nm thick lying flat, sparse (3 per um^2), on lacey carbon
 # whose knots are dark 8-14 nm blobs: only the outline shows the plates.
 SEARCH_PROFILES = {
-    "Ag_nanoprisms": dict(outline=True, dmin_nm=30.0, dmax_nm=180.0, min_contrast=15.0),
+    "Ag_nanoprisms": dict(outline=True, dmin_nm=30.0, dmax_nm=180.0, min_contrast=15.0, no_needles=True,
+                          wide_tiles=25),
+    # a needle specimen: its pieces and crossings look like compact particles to the blob search (seed 11 spent
+    # 250 s on two of them); the needle search comes first, the compact search only if no needle is found
+    "needles_on_holey": dict(needle_first=True),
 }
 PROFILE: dict = {}
 
@@ -370,6 +374,22 @@ def particle_defocus(mag: float) -> float:
     return -float(np.clip(5e-6 * 46000 / mag, 0.8e-6, 8e-6))
 
 
+def _spiral(n):
+    """The first n fields of a square spiral about (0, 0): (0,0), (1,0), (1,1), (0,1), (-1,1), (-1,0), ..."""
+    out, (x, y), (dx, dy), leg, k = [(0, 0)], (0, 0), (1, 0), 1, 0
+    while len(out) < n:
+        for _ in range(2):
+            for _ in range(leg):
+                x, y = x + dx, y + dy
+                out.append((x, y))
+            dx, dy = -dy, dx
+        leg += 1
+    # (the order above turns the other way at the first corner; keep the original 3x3 order for the first nine)
+    first = [(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+    rest = [t for t in out if t not in first]
+    return (first + rest)[:n]
+
+
 def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_nm=None, needles_stop=False):
     """Spiral of fields at mag: the first field with a plausible particle; that particle is centred with the stage.
     want_nm: only a particle of about this size near the centre (the second look after a wide-field find).
@@ -379,7 +399,7 @@ def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_
     M = cal.get()
     df0 = sc.defocus
     sc.defocus = df0 + particle_defocus(mag)
-    spiral = [(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+    spiral = _spiral(tiles)
     p0 = sc.pos
     try:
         for k, (i, j) in enumerate(spiral[:tiles]):
@@ -441,7 +461,10 @@ def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=
     sc.look_fixed = None
     b, f = _search_at(sc, cal, mag, size, exposure, max_tiles, dmin_nm=5.0)
     if b is None and wide_mag:
-        bw, fw = _search_at(sc, cal, wide_mag, size, exposure, wide_tiles, dmin_nm=12.0, needles_stop=True)
+        # a sparse specimen (Ag prisms: 0.2 per um2 found in places) may need more than the 3x3 wide fields; a
+        # specimen with no needles does not stop at a straight edge (an hBN flake's edge passed for a needle)
+        bw, fw = _search_at(sc, cal, wide_mag, size, exposure, PROFILE.get("wide_tiles", wide_tiles), dmin_nm=12.0,
+                            needles_stop=not PROFILE.get("no_needles"))
         if bw is not None:
             b, f = _search_at(sc, cal, mag, size, exposure, 1, dmin_nm=5.0, want_nm=sc.particle_size_nm)
     return b, f
@@ -747,8 +770,11 @@ def verify_centre(sc: Scope, size=512, exposure=0.3, max_r_frac=0.35):
 
 
 # ---------------------------------------------------------------- 7 HRTEM
-def hrtem(sc: Scope, out_dir: str, sample: str, mag=660000, size=1024, exposure=0.5, tag="final"):
-    """HRTEM frame at Scherzer defocus (objective set relative to eucentric focus, which autofocus set to 0)."""
+def hrtem(sc: Scope, out_dir: str, sample: str, mag=330000, size=2048, exposure=0.5, tag="final"):
+    """HRTEM frame at Scherzer defocus (objective set relative to eucentric focus, which autofocus set to 0).
+    330 kx with 2048 px: the same 0.09 nm pixel as 660 kx with 1024 px, but a 184 nm field instead of 90 nm.
+    The run ends at this magnification, so the particle may sit up to 46 nm (a quarter of the field) from the
+    centre instead of 22 nm: a whole needle or a 40 nm cube still counts as centred. About 6 s more per frame."""
     sc.set_mag(mag)
     sc.ensure_imaging()
     sc.defocus = sc.scherzer()
