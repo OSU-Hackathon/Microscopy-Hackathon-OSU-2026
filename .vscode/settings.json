@@ -1,0 +1,4 @@
+{
+    "python.defaultInterpreterPath": "${workspaceFolder}/challenge_files/MLM3_Challenges-copy.git/.venv/Scripts/python.exe",
+    "python.analysis.extraPaths": ["${workspaceFolder}/challenge_files/MLM3_Challenges-copy.git"]
+}
