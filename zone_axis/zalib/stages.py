@@ -86,7 +86,8 @@ def calibrate_stage(sc: Scope, step=150e-9, size=512, exposure=0.5):
     of the two correlation qualities. Independent of the frame size used later. Two forward moves (+x, then +y), so no
     backlash enters."""
     p = sc.pos
-    sc.move_xy(p.x, p.y)                     # approach the start from -x/-y
+    sc.move_xy(p.x - 1e-9, p.y - 1e-9)       # a real approach of the start from -x/-y (move_xy pre-loads when the
+    sc.move_xy(p.x, p.y)                     # target is behind), so backlash cannot shorten the first step
     f0 = sc.acquire(size, exposure)
     sc.move_xy(p.x + step, p.y)
     f1 = sc.acquire(size, exposure)
@@ -101,41 +102,79 @@ def calibrate_stage(sc: Scope, step=150e-9, size=512, exposure=0.5):
     return M, min(qx, qy)
 
 
-class Calib:
-    """Stage calibration matrices per magnification, measured once per run (with contrast-giving defocus; a weak
-    calibration is repeated)."""
+def plausible_calibration(M: np.ndarray) -> bool:
+    """A stage calibration must look like a rotation times the stage's gain: two columns of similar length
+    (0.5-1.2 of the commanded move), nearly perpendicular. A correlation that locked onto the wrong thing fails this
+    (seen: a 94 kx matrix with one column a third of the other and 60 deg off, which then lost every particle)."""
+    n = np.linalg.norm(M, axis=0)
+    if not (0.5 < n[0] < 1.2 and 0.5 < n[1] < 1.2):
+        return False
+    return abs(float(M[:, 0] @ M[:, 1])) / (n[0] * n[1]) < 0.35
 
-    def __init__(self, sc: Scope, q_min=12.0):
+
+STAGE_GAIN = 0.8              # the stage moves the specimen by about this much of what it is asked (0.5-1.0, varying)
+
+
+class Calib:
+    """Stage calibration: how the picture moves for a stage move, per magnification, measured once per run with
+    contrast-giving defocus.
+
+    What is kept from a measurement is its rotation (the stage's gain varies from move to move, 0.5-1.0 of what it
+    is asked, differently along x and y; the picture's rotation is stable and changes by only a few degrees between
+    46 and 330 kx). get() returns that rotation times a nominal gain, so a centring move is right in direction and
+    roughly right in length, and the centring is repeated anyway. A measurement must be plausible (two nearly
+    perpendicular columns of similar length); when the one at this magnification is not, the best one from another
+    magnification is used."""
+
+    def __init__(self, sc: Scope, q_min=8.0):
         self.sc = sc
         self.q_min = q_min
         self.M: dict[float, tuple[np.ndarray, float]] = {}
 
+    def _good(self, mag) -> bool:
+        return mag in self.M and self.M[mag][1] >= self.q_min and plausible_calibration(self.M[mag][0])
+
+    @staticmethod
+    def _effective(M):
+        return STAGE_GAIN * _picture_rotation(M)
+
+    def _best_other(self, mag):
+        good = [k for k in self.M if self._good(k)]
+        if not good:
+            return None
+        return min(good, key=lambda k: abs(math.log(k / mag)))       # the nearest magnification
+
     def get(self, size=512, reuse_above=94000) -> np.ndarray:
-        """Above reuse_above, the calibration of the highest calibrated magnification at or below it is reused
-        (M is in physical units; the image rotation hardly changes from 46 to 330 kx on the twin), so no extra
-        stage moves disturb a centred particle."""
+        """Above reuse_above no new measurement is made (its stage moves would disturb a centred particle): the
+        nearest good one is used."""
         sc, mag = self.sc, self.sc.mag
-        if mag in self.M and self.M[mag][1] >= self.q_min:
-            return self.M[mag][0]
-        if mag > reuse_above:
-            lower = [k for k, v in self.M.items() if k <= reuse_above and v[1] >= self.q_min]
-            if lower:
-                return self.M[max(lower)][0]
+        if self._good(mag):
+            return self._effective(self.M[mag][0])
+        other = self._best_other(mag)
+        if (mag > reuse_above or mag in self.M) and other is not None:
+            return self._effective(self.M[other][0])
         df0 = sc.defocus
         try:
             best = None
-            for attempt in range(2):
+            for attempt in range(3):
                 a0 = default_contrast_df(mag)
                 contrast_defocus(sc, base=0.0, amount=a0 if attempt == 0 else 0.4 * a0)
                 M, q = calibrate_stage(sc, step=_step_for(sc), size=size)
-                if best is None or q > best[1]:
-                    best = (M, q)
-                if q >= self.q_min:
+                ok = q >= self.q_min and plausible_calibration(M)
+                if best is None or (ok, plausible_calibration(M), q) > (best[2], plausible_calibration(best[0]), best[1]):
+                    best = (M, q, ok)
+                if ok:
                     break
-            self.M[mag] = best
-            if best[1] < self.q_min:
-                sc.log("stage calibration weak", mag=mag, q=best[1])
-            return best[0]
+            self.M[mag] = (best[0], best[1])
+            if not best[2]:
+                other = self._best_other(mag)
+                sc.log("stage calibration not usable", mag=mag, q=best[1], plausible=plausible_calibration(best[0]),
+                       fallback_mag=other)
+                if other is not None:
+                    return self._effective(self.M[other][0])
+                if not plausible_calibration(best[0]):
+                    return best[0]
+            return self._effective(best[0])
         finally:
             sc.defocus = df0
 
@@ -389,7 +428,7 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
 
 
 # ---------------------------------------------------------------- 4 fine height on the particle (SOP 17)
-def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=3.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9):
+def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9):
     """Eucentric height (= focus) on the centred particle at high magnification, where a few nm of height show.
     Frames at alpha - d, + d, - d, + d: the walk between a pair is z x (sin(a + d) - sin(a - d)). The specimen
     settles after stage moves, so each of the two estimates takes the drift out with the frame at the same tilt on
