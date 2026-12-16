@@ -24,6 +24,7 @@ from .scope import Scope
 # for a specimen 28.5 um BELOW the eucentric height (metrics eucentricZ_um = -28.5). The sign is verified at run
 # time (the second measurement must be smaller), so a wrong constant costs one iteration, not the run.
 WALK_SIGN = +1.0
+IMAGING_SPOT = 1
 
 
 # ---------------------------------------------------------------- 0 safe start
@@ -43,6 +44,10 @@ def safe_start(sc: Scope):
         from autoscript_tem_microscope_client.structures import Point
         m.optics.deflectors.image_shift = Point(0.0, 0.0)
     except Exception:
+        pass
+    try:                                              # imaging at spot 1: 3.3 x the current of spot 3. With the
+        m.optics.spot_size_index = IMAGING_SPOT       # 70 um C2 aperture (stage 1) spot 3 leaves the search images
+    except Exception:                                 # too noisy (hundreds of false blobs at 46 kx)
         pass
     if m.optics.intensity < 0.7:
         m.optics.intensity = 0.75
@@ -353,8 +358,9 @@ def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=
                 sc.move_xy(p0.x + i * step, p0.y + j * step)
             f = sc.acquire(size, exposure)
             lf = lit_fraction(f.data)
-            blobs = find_particles(f.data, f.px * 1e9)
-            b = pick_particle(blobs, f.data.shape[0], f.px * 1e9)
+            blobs = find_particles(f.data, f.px * 1e9, dmax_nm=130.0)
+            b = pick_particle(blobs, f.data.shape[0], f.px * 1e9, dmax_nm=110.0)
+            sc.particle_size_nm = None if b is None else float(b.size_px * f.px * 1e9)
             sc.log("search tile", tile=(i, j), lit=lf, blobs=len(blobs),
                    pick=None if b is None else (round(b.row), round(b.col), round(b.size_px * f.px * 1e9, 1), round(b.contrast, 1)))
             if b is not None:
@@ -362,6 +368,30 @@ def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=
                 return b, f
     finally:
         sc.defocus = df0
+    return None, None
+
+
+def locate(f, mag, want_nm, max_r_frac=0.3):
+    """The particle near the centre of frame f: (blob, mode) or (None, None). want_nm: its size when known (from the
+    search or the last dark-blob detection); blobs of about that size are preferred over anything nearer the centre.
+    Below 150 kx a particle is a dark blob. Above, a small one (< 18 nm) shows mainly as an outline of Fresnel
+    fringes (local high-pass power, "energy"); a larger one is still a dark blob. The other detector is the
+    fallback."""
+    n = f.data.shape[0]
+    px_nm = f.px * 1e9
+    if mag < 150000:
+        modes = ["dark"]
+    else:
+        modes = ["dark", "energy"] if (want_nm or 0) >= 18 else ["energy", "dark"]
+    for mode in modes:
+        blobs = find_particles(f.data, px_nm, dmin_nm=3.0, dmax_nm=max(120.0, 3.0 * (want_nm or 12.0)), mode=mode,
+                               size_nm=float(np.clip(want_nm or 12.0, 8.0, 60.0)))
+        cands = [b for b in blobs
+                 if math.hypot(b.row - n / 2, b.col - n / 2) < max_r_frac * n and b.size_px * px_nm >= 5.0]
+        if want_nm and mode == "dark":
+            cands = [b for b in cands if 0.45 * want_nm <= b.size_px * px_nm <= 2.2 * want_nm]
+        if cands:
+            return min(cands, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5), mode
     return None, None
 
 
@@ -375,13 +405,12 @@ def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=
     try:
         f = sc.acquire(size, exposure)
         n = f.data.shape[0]
-        mode = "energy" if mag >= 150000 else "dark"
-        blobs = [b for b in find_particles(f.data, f.px * 1e9, dmin_nm=3.0, dmax_nm=120.0, mode=mode)
-                 if math.hypot(b.row - n / 2, b.col - n / 2) < max_r_frac * n and b.size_px * f.px * 1e9 >= 5.0]
-        if not blobs:
+        b, mode = locate(f, mag, getattr(sc, "particle_size_nm", None), max_r_frac)
+        if b is None:
             sc.log("recenter: nothing near the centre", mag=mag)
             return False
-        b = min(blobs, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5)
+        if mode == "dark":
+            sc.particle_size_nm = float(b.size_px * f.px * 1e9)      # the dark blob's size is the particle's
         off = math.hypot(b.row - n / 2, b.col - n / 2) / n
         sc.log("recenter", mag=mag, off_px=(round(b.row - n / 2, 1), round(b.col - n / 2, 1)),
                size_nm=round(b.size_px * f.px * 1e9, 1), off_field=round(off, 3))
@@ -469,7 +498,8 @@ def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure
     walk = 0.5 * (w_a + w_b)
     perp = float(np.hypot(*(walk - (walk @ uy) * uy)))
     q = min(q12, q13, q23, q24)
-    ok = (q >= q_min and abs(z) < z_max and abs(za_ - zb_) < max(6e-9, 0.4 * abs(z))
+    agree = abs(za_ - zb_) < max(6e-9, 0.4 * abs(z))
+    ok = (q >= (q_min if abs(za_ - zb_) > 0.15 * abs(z) else 0.6 * q_min) and abs(z) < z_max and agree
           and perp < max(0.4e-9, 0.6 * abs(float(walk @ uy))))
     sc.log("fine height", mag=mag, z_nm=round(z * 1e9, 1), estimates_nm=(round(za_ * 1e9, 1), round(zb_ * 1e9, 1)),
            walk_nm=walk * 1e9, off_axis_nm=round(perp * 1e9, 2), q=round(q, 1), applied=ok)
@@ -542,11 +572,9 @@ def centre_with_image_shift(sc: Scope, mag=330000, size=512, exposure=0.3, step=
 
     def where(f):
         n = f.data.shape[0]
-        blobs = [b for b in find_particles(f.data, f.px * 1e9, dmin_nm=3.0, dmax_nm=120.0, mode="energy")
-                 if math.hypot(b.row - n / 2, b.col - n / 2) < max_r_frac * n and b.size_px * f.px * 1e9 >= 5.0]
-        if not blobs:
+        b, _ = locate(f, mag, getattr(sc, "particle_size_nm", None), max_r_frac)
+        if b is None:
             return None
-        b = min(blobs, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5)
         return np.array([(b.col - n / 2) * f.px, (b.row - n / 2) * f.px])
 
     try:

@@ -814,8 +814,19 @@ class Column:
             try:
                 b = self.beam(2)
             except AlignError:
-                self.find_beam()
-                b = self.beam(2)
+                try:
+                    self.find_beam()
+                    b = self.beam(2)
+                except AlignError:
+                    # not within reach at this magnification: centre it at the reference magnification first
+                    work_mag = sc.mag
+                    self.refresh()
+                    sc.set_mag(work_mag)
+                    m.optics.spot_size_index = int(spot)
+                    m.optics.intensity = float(v)
+                    self.set_bs(ref["c0"])
+                    Rs = self.screen_radius()
+                    b = self.beam(2)
             scale = Rs / float(np.mean(b["half"]))
             r = float(b["w"].mean()) * EDGE_TO_RADIUS * scale
             if abs(r - target) < tol * target:

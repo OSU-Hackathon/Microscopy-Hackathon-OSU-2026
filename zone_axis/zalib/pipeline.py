@@ -3,6 +3,9 @@ the twin's ground truth after each stage); the solution passes none."""
 from __future__ import annotations
 
 import time
+import traceback
+
+from autoscript_tem_microscope_client.enumerations import ProjectorMode
 
 from . import stages as S
 from .align import Column
@@ -17,8 +20,21 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
     res = {"images": [], "stages": {}}
 
     def stage(name, fn, *a, **k):
+        """One stage: timed, and a failure inside it is logged with its traceback and does not stop the run (the
+        final image must still be taken)."""
         t = time.time()
-        out = fn(*a, **k)
+        try:
+            out = fn(*a, **k)
+        except Exception as e:                               # noqa: BLE001
+            out = None
+            res.setdefault("errors", []).append({"stage": name, "error": repr(e)})
+            sc.log("stage failed", stage=name, error=repr(e))
+            log(traceback.format_exc())
+            try:                                             # back to a safe imaging state
+                m.optics.projector_mode = ProjectorMode.IMAGING
+                m.detectors.screen.retract()
+            except Exception:
+                pass
         res["stages"][name] = round(time.time() - t, 1)
         cp(name, sc)
         return out

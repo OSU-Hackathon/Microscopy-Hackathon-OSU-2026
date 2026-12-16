@@ -381,7 +381,7 @@ class NanoBeam:
         sc.log("beam on the crystal", moved_nm=np.round(moved * 1e9, 1), crystal_from_blob_nm=np.round(self.delta_bs * 1e9, 1))
         return moved
 
-    def zone_axis(self, max_iter=9, done_mrad=0.5, min_score=0.6, relocate_deg=0.4, prior_zero=True):
+    def zone_axis(self, max_iter=9, done_mrad=0.5, min_score=0.75, relocate_deg=0.4, prior_zero=True):
         """Tilt the crystal onto its zone axis.
         Prior: the specimen is mounted a few degrees off axis and faceted particles lie flat on the film, so a
         low-index zone is usually near the film normal: start at alpha = beta = 0 (prior_zero).
