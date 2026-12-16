@@ -197,6 +197,48 @@ class NanoBeam:
                current_nA=round(current * 1e9, 4), rate=round(rate), exposure=round(self.exposure, 3), frames=self.frames)
         m.detectors.screen.retract()
 
+    def run_needle(self, needle: dict):
+        """Stages 5-6 on a needle whose midpoint is centred (zalib.needle.centre_needle): the beam across the needle
+        by its diffraction signal, rotation about the needle axis to the richest pattern, then the zone-axis loop.
+        The crystal is followed by its lattice only (an image of a needle says nothing about where along it the
+        beam is). self.status as in run()."""
+        from . import needle as N
+        self.save()
+        self.reset_particle()
+        ok = False
+        rec, self.recentre = self.recentre, None
+        try:
+            if self.nb is None:
+                self.setup()
+            self.sc.particle_size_nm = float(needle["W_nm"])
+            self.relocate()                                  # the nano-beam at the centre of the view
+            if self.exposure is not None:
+                self.diffraction_mode()
+            self.reference_beam(setup=self.exposure is None)
+            if not N.across(self, needle):
+                raise NanoBeamError("no diffraction signal on the needle")
+            self.tau_nulled = False
+            N.row_search(self, needle)
+            N.across(self, needle, half_nm=24.0)             # the rotation may have moved it a little
+            ok = self.zone_axis(prior_zero=False)
+            poor = ok and self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3
+            if ok:
+                self.follow()
+                self.status = "poor" if poor else "ok"
+            elif self.status != "far":
+                self.status = "failed"
+        except ClusterError as e:
+            self.status = "cluster"
+            self.sc.log("nano-beam: cluster", error=str(e))
+        except (NanoBeamError, AlignError) as e:
+            self.status = "failed"
+            self.sc.log("nano-beam stopped", error=str(e))
+        finally:
+            self.recentre = rec
+            self.restore_imaging()
+        self.sc.log("nano-beam done", patterns=self.n_patterns, status=self.status)
+        return ok
+
     def reference_beam(self, setup=False):
         """The transmitted beam with no crystal in it. The beam is moved beside the particle (a few beam radii), and
         a pattern there gives the central beam's place and size on the camera and its undepleted strength. A thick
@@ -495,6 +537,7 @@ class NanoBeam:
         best = None                                          # (|c|, a, b, c)
         last, retried, shrink, searched, tau_tried, d_scale = None, False, 1.0, False, False, 1.0
         zs, averaged = [], False                             # zone-axis stage tilts from nine-pattern measurements
+        p_start, n_edge = sc.pos, 0
         for it in range(max_iter):
             # far: five patterns at +-1.5 deg; closer: +-0.8 deg; near the axis: nine patterns at +-0.4 and +-0.8 deg
             # (error against ground truth on a tilt grid: 0.3-0.4 mrad, five patterns: 0.4-1.4 mrad)
@@ -536,6 +579,15 @@ class NanoBeam:
                 if self.do_null_tau and not self.tau_nulled:
                     self.null_tau()                          # and the rotation centre
             mag = float(np.hypot(*c))
+            # an estimate at the edge of the search range says "further that way", not where: two such steps are
+            # followed, a third is not (one crystal was followed to 47 degrees); nor more than 20 degrees in all
+            n_edge = n_edge + 1 if mag > 0.9 * c_max else 0
+            if n_edge > 2 or math.degrees(math.hypot(p.a - p_start.a, p.b - p_start.b)) > 20.0:
+                sc.log("zone axis: no axis within reach", it=it, mis_mrad=round(mag * 1e3, 1), edge_estimates=n_edge)
+                sc.tilt_to(a=p_start.a if best is None else best[1], b=p_start.b if best is None else best[2])
+                if best is None:
+                    self.status = "far"
+                break
             sc.log("zone axis", it=it, d_deg=d_deg, c_mrad=c * 1e3, mis_mrad=round(mag * 1e3, 2), score=round(score, 3),
                    alpha_deg=round(math.degrees(p.a), 3), beta_deg=round(math.degrees(p.b), 3),
                    **{k: v for k, v in info.items() if k != "per"})

@@ -347,9 +347,11 @@ def particle_defocus(mag: float) -> float:
     return -float(np.clip(5e-6 * 46000 / mag, 0.8e-6, 8e-6))
 
 
-def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_nm=None):
+def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_nm=None, needles_stop=False):
     """Spiral of fields at mag: the first field with a plausible particle; that particle is centred with the stage.
-    want_nm: only a particle of about this size near the centre (the second look after a wide-field find)."""
+    want_nm: only a particle of about this size near the centre (the second look after a wide-field find).
+    needles_stop: a field with no particle but a whole straight needle in it ends the search (zalib.needle takes
+    over)."""
     sc.set_mag(mag)
     M = cal.get()
     df0 = sc.defocus
@@ -373,6 +375,16 @@ def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_
                 b, _ = locate(f, mag, want_nm, max_r_frac=0.35)
             sc.log("search tile", mag=mag, tile=(i, j), blobs=len(blobs),
                    pick=None if b is None else (round(b.row), round(b.col), round(b.size_px * px_nm, 1), round(b.contrast, 1)))
+            if needles_stop:
+                # (before a compact pick: in a field of needles the blob detector takes a crossing or a needle's
+                # end for a particle)
+                from .needle import find_needles, is_needle
+                whole = [o for o in find_needles(f.data, px_nm)
+                         if is_needle(o, min_contrast=8.0) and not o["edge"] and o["dev_nm"] <= max(4.0, 0.2 * o["W_nm"])]
+                if whole:
+                    sc.log("search: needles in the field", needles=len(whole))
+                    sc.move_xy(p0.x, p0.y)
+                    return None, None
             if b is not None:
                 sc.particle_size_nm = float(b.size_px * px_nm)
                 center_blob(sc, M, b, n, f.px)
@@ -391,7 +403,7 @@ def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=
     sc.look_fixed = None
     b, f = _search_at(sc, cal, mag, size, exposure, max_tiles, dmin_nm=5.0)
     if b is None and wide_mag:
-        bw, fw = _search_at(sc, cal, wide_mag, size, exposure, wide_tiles, dmin_nm=12.0)
+        bw, fw = _search_at(sc, cal, wide_mag, size, exposure, wide_tiles, dmin_nm=12.0, needles_stop=True)
         if bw is not None:
             b, f = _search_at(sc, cal, mag, size, exposure, 1, dmin_nm=5.0, want_nm=sc.particle_size_nm)
     return b, f
@@ -512,7 +524,7 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
         sc.log("particle lost while centring; searching elsewhere", attempt=k)
         sc.set_mag(46000)
         f = sc.acquire(256, 0.05)
-        sc.move_xy_rel(0.6 * 256 * f.px, 0.0)
+        sc.move_xy_rel(1.3 * 256 * f.px, 0.0)            # a whole field away (see the pipeline's particle loop)
     return False
 
 

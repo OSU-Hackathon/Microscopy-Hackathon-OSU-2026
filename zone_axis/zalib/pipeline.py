@@ -14,6 +14,7 @@ from .scope import Scope
 
 
 N_PARTICLES = 4          # particles tried before the picture is taken anyway
+N_NEEDLES = 3            # the same for needles
 
 
 def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> dict:
@@ -72,9 +73,37 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
         if nb.status == "ok" or nb.last_attempt:
             break                                        # aligned, or the last one: its picture is taken as it is
         sc.log("particle given up", reason=nb.status, attempt=attempt)   # a cluster, or no zone axis within reach
-        sc.set_mag(46000)                                # away from the cluster, then search again
-        f = sc.acquire(256, 0.05)
-        sc.move_xy_rel(0.6 * 256 * f.px, 0.3 * 256 * f.px)
+        sc.set_mag(46000)                                # a whole field away (the stage moves 0.5-1.0 of what it is
+        f = sc.acquire(256, 0.05)                        # asked: less would leave this particle in the next search)
+        sc.move_xy_rel(1.3 * 256 * f.px, 0.0)
+    needle = None
+    if not found:
+        # no compact particle anywhere: needles or rods (a straight dark line many times longer than wide). Its
+        # midpoint is centred, the zone axis found by rotating about its long axis, the midpoint centred again (to a
+        # few nm at 23 kx), and the picture taken as for any particle
+        from . import needle as N
+        for attempt in range(N_NEEDLES):
+            needle = stage("3n_centre_needle" + ("" if attempt == 0 else "_%d" % attempt), N.centre_needle, sc, cal)
+            if needle is None:
+                break
+            if attempt == 0:
+                # fine height where the whole needle is in the field (a band across a 330 kx frame has no
+                # position along itself)
+                stage("4n_needle_height", N.needle_height, sc, cal, needle)
+            res["zone_axis"] = stage("5_6_needle_zone_axis" + ("" if attempt == 0 else "_%d" % attempt),
+                                     nb.run_needle, needle)
+            res["patterns"] = nb.n_patterns
+            if nb.status == "ok" or attempt == N_NEEDLES - 1:
+                break
+            sc.log("needle given up", reason=nb.status, attempt=attempt)
+            sc.set_mag(N.NEEDLE_MAG)
+            f = sc.acquire(256, 0.05)
+            sc.move_xy_rel(0.7 * 256 * f.px, 0.0)
+        if needle is not None:
+            stage("6n_centre_needle", N.centre_needle, sc, cal, needle, 8.0, 4)
+            path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
+            if path:
+                res["images"].append(path)
     if found:
         spec = getattr(sc, "crystal_spec_m", None)
         done = False
@@ -88,8 +117,10 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             stage("6b_recenter", S.recenter_fine, sc, cal, S.look_mag(sc))
             stage("6c_centre_image_shift", S.centre_with_image_shift, sc)
     # 7: HRTEM at Scherzer defocus relative to eucentric focus
-    path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample)
-    res["images"].append(path)
+    if needle is None:
+        path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
+        if path:
+            res["images"].append(path)
     res["frames"] = sc.n_frames
     res["alignment"] = col.info
     res["log"] = sc.history

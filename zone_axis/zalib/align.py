@@ -118,7 +118,15 @@ class Column:
         tot = float(a[s > 0.03 * pk].sum())
         if pk < 30 or tot <= 0:
             raise AlignError("no beam on the Flucam")
-        return pk / tot, float(img.metadata.binary_result.pixel_size.x), a.shape[0]
+        frac = pk / tot
+        # On a crystal part of the beam is in reflections (they are in the total, and the disc is weaker): beside it
+        # the same disc holds all the current. The fraction is at least one over the disc's area at half maximum.
+        lab, _ = ndi.label(s > 0.5 * pk)
+        r0, c0 = np.unravel_index(int(np.argmax(s)), s.shape)
+        area = float((lab == lab[r0, c0]).sum())
+        if area >= 4:
+            frac = max(frac, 1.0 / area)
+        return frac, float(img.metadata.binary_result.pixel_size.x), a.shape[0]
 
     def screen_radius(self) -> float:
         """Radius of the viewing screen at the specimen (m), from the pixel size of one Flucam frame."""
