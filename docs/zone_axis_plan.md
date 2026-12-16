@@ -410,9 +410,15 @@ condenser astigmatism and worked around the rest.
   image-shift coils move the pattern (10.6 mrad per µm) and `NanoBeam.centre_pattern` centres it to a pixel, but
   with that shift applied no pattern of the particle showed its lattice: the coils also move the illuminated
   area. It is switched off (`do_centre_pattern`); it needs a compensating beam shift.
-- **A zone axis the scorer does not count.** One Au sphere was aligned to 0.15 mrad on [114] (reflections 220 and
-  311 at 64.8°); the scorer counts indices up to 3 and reads 101 mrad (the angle to [113]). Telling [114] from
-  [113] needs the pattern indexed, which needs the lattice type; see Open questions.
+- **Zone axes the scorer does not count.** Au spheres were aligned to 0.1–0.2 mrad on [114] (reflections 220 and
+  311 at 64.8°) and on [125] (two 311 at 84.8°); the scorer counts indices up to 3 and reads 100 and 135 mrad (the
+  angles to [113] and the next counted axis). Three of twelve Au runs ended like this. These axes have sparse
+  patterns of 0.14 and 0.12 nm reflections, which no image resolves anyway. Rule (`NanoBeam.sparse_axis`): the
+  cell of the locked lattice must leave at least 9.3 lattice points inside 23.6 mrad ([110] 26, [100] 19, [112]
+  15, [013] 11, [111] 11, [123] 10; [114] 8.9, [125] 6.9), unless strong spots off the lattice show a sublattice
+  lock. Such a result is "poor" and another particle is taken. Six Au runs after it: all scored (0.68–0.80). It is
+  material-blind, so it also refuses a few counted axes ([233], [133]); indexing with the lattice type would be
+  exact (Open questions).
 
 ## 5. Strategy: a sequential pipeline
 

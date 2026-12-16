@@ -64,9 +64,10 @@ class NanoBeam:
     big_nm = 30.0          # from this size the particle's own centre is used for the final centring
     # A zone axis fit for a lattice image has a dense pattern. The fit converges just as well on a high-index axis
     # ([114], [125] of Au: five or six reflections of 0.14 and 0.12 nm spacing, which no image resolves): fewer than
-    # min_nodes lattice points inside field_mrad (the cell of the locked lattice) and another particle is taken.
-    min_nodes = 9.3
-    field_mrad = 23.6
+    # min_nodes lattice points inside zolz_mrad (the cell of the locked lattice) and another particle is taken.
+    # (Also a ZnO needle axis with reflections of 0.148 and 0.138 nm, 9.2 points.)
+    min_nodes = 9.5
+    zolz_mrad = 23.6        # radius within which reflections are counted (not self.field_mrad, the camera's field)
     # SOP 15, centre the pattern on the camera with the image-shift coils: off. On this column the coils also move
     # the illuminated area (image-beam shift), so the beam leaves the particle; it needs a compensating beam shift.
     do_centre_pattern = False
@@ -246,6 +247,11 @@ class NanoBeam:
             poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis())
             if ok:
                 self.follow()
+                if self.do_null_tau and not self.tau_nulled:
+                    # at the axis the pattern is rich enough for the rotation centre. It matters for the centring
+                    # that follows: the needle is looked at 8 um out of focus, where a beam 3.6 mrad off the axis
+                    # shows it 29 nm from where it is (one run ended with the midpoint 32 nm off for this).
+                    self.null_tau()
                 self.status = "poor" if poor else "ok"
             elif self.status != "far":
                 self.status = "failed"
@@ -261,27 +267,18 @@ class NanoBeam:
         self.sc.log("nano-beam done", patterns=self.n_patterns, status=self.status)
         return ok
 
-    def sparse_axis(self, max_extra=4) -> bool:
-        """True when the pattern at the axis is that of a high-index zone axis (see min_nodes): the cell of the
-        locked lattice leaves fewer than min_nodes lattice points in the field, and the pattern at the axis has no
-        set of strong spots off that lattice (if it has, the lattice was locked on a sublattice far from the axis
-        and the axis is a dense one)."""
+    def sparse_axis(self) -> bool:
+        """True when the locked lattice is that of a high-index zone axis (see min_nodes): its cell leaves fewer
+        than min_nodes lattice points in the field."""
         if self.ref_basis is None:
             return False
         basis = np.asarray(self.ref_basis, float)
         cell = abs(float(np.linalg.det(basis)))
-        nodes = math.pi * (self.field_mrad * 1e-3) ** 2 / max(cell, 1e-12)
+        nodes = math.pi * (self.zolz_mrad * 1e-3) ** 2 / max(cell, 1e-12)
         if nodes >= self.min_nodes:
             return False
-        try:
-            nd = self.nodes()
-            n_extra = 0 if nd is None else int(nd.n_extra)   # strong spots off the locked lattice
-        except Exception:                                    # noqa: BLE001
-            n_extra = 0
-        if n_extra >= max_extra:
-            return False
         self.sc.log("zone axis: sparse pattern, a high-index axis", lattice_points_in_field=round(nodes, 1),
-                    off_lattice=n_extra, basis_mrad=np.round(basis * 1e3, 2))
+                    basis_mrad=np.round(basis * 1e3, 2))
         return True
 
     def reference_beam(self, setup=False):
@@ -427,7 +424,8 @@ class NanoBeam:
         particle. Every move must reduce |tau|, else it is undone. Returns the remaining tau, or None."""
         m, sc = self.m, self.sc
         nd = self.nodes()
-        if nd is None or nd.n_spots < min_spots or np.hypot(*nd.tau) > tau_max:
+        few = nd is not None and nd.n_spots < min_spots      # five or six spots: only an error of the usual size
+        if nd is None or nd.n_spots < 5 or np.hypot(*nd.tau) > (4.0e-3 if few else tau_max):
             # (only from a rich pattern, and no more than the largest error seen on this column, 4.5 mrad: on a
             # sparse pattern the lattice may be a sublattice and its origin one reflection off, and moving the beam
             # tilt by that spoils every later pattern of the run)
@@ -680,9 +678,10 @@ class NanoBeam:
                    alpha_deg=round(math.degrees(p.a), 3), beta_deg=round(math.degrees(p.b), 3),
                    **{k: v for k, v in info.items() if k != "per"})
             nine = not np.isscalar(d_deg)
-            if nine:
-                zs.append(np.array([p.a, p.b]) + np.linalg.solve(A, -c))
-            if nine and mag >= done_mrad * 1e-3 and len(zs) >= 2:
+            near = nine and mag < 4e-3                       # only estimates near the axis are averaged: two taken
+            if near:                                         # at one place agree with each other however wrong
+                zs.append(np.array([p.a, p.b]) + np.linalg.solve(A, -c))   # they are (a needle "ended" 9 mrad off)
+            if near and mag >= done_mrad * 1e-3 and len(zs) >= 2:
                 # near the axis the estimates of a thick crystal scatter by a mrad or two: each one names a stage
                 # tilt for the zone axis, and their mean is better than any single one. Two agree within the
                 # tolerance, or three are averaged, and that is the result.

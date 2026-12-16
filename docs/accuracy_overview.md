@@ -17,7 +17,7 @@ stated. The pipeline itself is described in [zone_axis_plan.md](zone_axis_plan.m
 | Zone axis, estimator alone | 0.07–0.4 mrad | tilt grids, 13 nm and 40 nm cubes | model of the rocking curve |
 | Zone axis, end of run: MgO cubes | 0.2–1.1 mrad | truth, about 30 runs | estimator scatter on thick cubes; the last step is not re-measured when estimates are averaged |
 | Zone axis, end of run: ZnO needles | 0.4–1.7 mrad | truth, 12 runs | as above |
-| Zone axis, end of run: Au spheres | 0.2–3.0 mrad | truth, 6 runs | thin crystal, broad rocking curves; once a non-counted axis ([114]) |
+| Zone axis, end of run: Au spheres | 0.1–3.0 mrad, mostly 1.3–2.5 | truth, 25 runs | thin crystal, broad rocking curves; a constant-looking 1.5–2 mrad offset |
 | Crystal centring | 1–9 nm typical, 16 nm worst (22 nm allowed) | truth | large crystals: the blob centre, not the crystal centre |
 | Camera | no damage-risk frame in any run; over-exposed frames only in two runs, both since fixed | camera log | dose is predicted, not measured, before the first frame |
 | Time | 80–120 s per specimen | | zone axis 20–35 s per particle, height 10–25 s |
@@ -32,9 +32,11 @@ In order of what it would buy.
    - The fit needs a first pattern with a two-dimensional lattice. A particle 5–14° from every counted zone axis
      shows three to six spots, and the run moves on to the next particle. A search that works from a single row of
      spots (as the needle path does: rotate about the row) would make these particles usable.
-   - The fit takes any zone axis. The scorer counts indices up to 3. Refusing [114] needs the pattern indexed,
-     which needs the lattice type. This is a decision for you: use what the specimen name says about the
-     material, or stay material-blind and accept the occasional miss.
+   - The fit takes any zone axis. The scorer counts indices up to 3, and Au spheres ended on [114] and [125] in
+     three of twelve runs. A material-blind rule now refuses sparse patterns (fewer than about nine lattice points
+     in the field), which also refuses a few counted axes. Indexing the pattern would be exact, but needs the
+     lattice type. This is a decision for you: use what the specimen name says about the material, or stay
+     material-blind.
 2. **Thin crystals (8–12 nm Au): 1.5–3 mrad.** The estimates agree with each other to 0.3 mrad while the truth is
    3 mrad off, so this is a bias, not noise. Not yet studied: a tilt grid on an Au sphere (as done for the cubes)
    would show whether the sphere's shape transform or the heavy element's short extinction distance is the cause.

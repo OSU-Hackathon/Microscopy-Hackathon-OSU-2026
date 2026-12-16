@@ -17,6 +17,7 @@ tilt c = tau - t, the quantity the stage must null. No indexing or structure is 
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -195,26 +196,45 @@ def fit_lattice(xy: np.ndarray, I: np.ndarray, min_len: float, tol: float):
     return B, o, int(ok.sum())
 
 
-def node_intensities(d, B, o, row0, col0, r0, max_r_px):
+# Only reflections whose opposite (-g) is also on the camera take part in the fit. The pattern sits 7-19 mrad off the
+# camera centre, so the reflections in view are not symmetric about the beam, and whatever the rocking-curve model
+# gets wrong then pulls the fitted axis to one side; with Friedel pairs it cancels.
+FRIEDEL = os.environ.get("ZA_FRIEDEL", "1") == "1"
+
+
+def node_intensities(d, B, o, row0, col0, r0, max_r_px, friedel=None, min_pairs=10):
     """Integrated intensity at every lattice node within max_r_px of the central beam (origin excluded):
-    (phi_px (n, 2) from the lattice origin, I (n,))."""
+    (phi_px (n, 2) from the lattice origin, I (n,)). friedel (default FRIEDEL): only nodes whose opposite node is
+    in view too, when at least min_pairs nodes are left (with the beam far off the camera centre few are: then all
+    nodes in view are used, as before)."""
+    friedel = FRIEDEL if friedel is None else friedel
     n = int(max_r_px / min(np.hypot(*B[0]), np.hypot(*B[1]))) + 2
     h = int(math.ceil(1.2 * r0))
-    phis, Is = [], []
+
+    def in_view(phi):
+        x, y = phi + o
+        if math.hypot(x, y) > max_r_px:
+            return False
+        r, c = int(round(row0 - y)), int(round(col0 + x))
+        return not (r - h < 0 or c - h < 0 or r + h >= d.shape[0] or c + h >= d.shape[1])
+
+    phis, Is, pair = [], [], []
     for i in range(-n, n + 1):
         for j in range(-n, n + 1):
             if i == 0 and j == 0:
                 continue
             phi = i * B[0] + j * B[1]
+            if not in_view(phi):
+                continue
             x, y = phi + o
-            if math.hypot(x, y) > max_r_px:
-                continue
             r, c = int(round(row0 - y)), int(round(col0 + x))
-            if r - h < 0 or c - h < 0 or r + h >= d.shape[0] or c + h >= d.shape[1]:
-                continue
             phis.append(phi)
             Is.append(float(np.clip(d[r - h:r + h + 1, c - h:c + h + 1], 0, None).sum()))
-    return np.array(phis, float).reshape(-1, 2), np.array(Is, float)
+            pair.append(in_view(-phi))
+    phis, Is, pair = np.array(phis, float).reshape(-1, 2), np.array(Is, float), np.array(pair, bool)
+    if friedel and pair.sum() >= min_pairs:
+        phis, Is = phis[pair], Is[pair]
+    return phis, Is
 
 
 def laue_model(phi, t, lam, T):
