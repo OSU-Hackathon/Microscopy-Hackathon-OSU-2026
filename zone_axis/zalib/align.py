@@ -788,9 +788,12 @@ class Column:
     def nano_beam(self, spot=9, radius_nm=20.0, mag=None, tol=0.1):
         """A round beam of radius_nm at the working magnification, centred on the screen, by screen current: the
         crossover and the growth per unit of intensity are known from the alignment, so the intensity is set directly
-        and trimmed from the measured size. Also the camera's view of beam shift (for aiming the beam at a particle
-        seen on the camera), from two Flucam frames.
-        Returns dict(v, r_nm, c (centring beam shift), scale, track, aim (beam shift m per camera (col, row) m))."""
+        and trimmed from the measured size.
+        Returns dict(v, r_nm, c (centring beam shift: the beam on the screen centre = the view centre), scale, track).
+        Beam shift moves the beam along the specimen's x and y, metre for metre (checked against the twin's truth), so a
+        particle is aimed at with its specimen offset (stages.picture_to_specimen). The cameras cannot give this on
+        the twin: it draws the beam in screen coordinates on both, while the specimen picture is turned by the
+        projector ((col, row) = (y, x) on the BM-Ceta at 330 kx)."""
         ref = getattr(self, "_ref", None)
         if ref is None:
             raise AlignError("nano-beam: the column alignment has not run")
@@ -819,31 +822,11 @@ class Column:
                 break
             v = v + (target - r) / k                         # the size is linear in intensity with slope k
         c = b["c"]
-        # the camera's view of the beam shift: where the disc goes on the Flucam for a step along x and along y
-        step = 0.35 * Rs / scale
-        d0, px, n = self.look()
-        cols = []
-        if d0 is not None:
-            for e in ((step, 0.0), (0.0, step)):
-                self.set_bs(c + np.array(e))
-                d1, _, _ = self.look()
-                if d1 is None:
-                    cols = []
-                    break
-                cols.append([(d1["col"] - d0["col"]) * px / step, (d1["row"] - d0["row"]) * px / step])
         self.set_bs(c)
-        aim = None
-        if len(cols) == 2:
-            Jc = np.array(cols).T                            # camera (col, row) m per m of beam shift
-            if abs(np.linalg.det(Jc)) > 0.05:
-                aim = np.linalg.inv(Jc)
-        off = None if d0 is None else ((d0["col"] - (n - 1) / 2) * px * 1e9, (d0["row"] - (n - 1) / 2) * px * 1e9)
-        out = dict(v=float(v), r_nm=r * 1e9, c=c.copy(), scale=scale, track=b["track"], aim=aim, Rs=Rs, spot=int(spot),
+        out = dict(v=float(v), r_nm=r * 1e9, c=c.copy(), scale=scale, track=b["track"], Rs=Rs, spot=int(spot),
                    mag=sc.mag, w_nm=(b["w"] * EDGE_TO_RADIUS * scale * 1e9).tolist())
-        self.info["nano_beam"] = dict(intensity=float(v), radius_nm=r * 1e9, radius_xy_nm=out["w_nm"],
-                                      flucam_offset_nm=off)
+        self.info["nano_beam"] = dict(intensity=float(v), radius_nm=r * 1e9, radius_xy_nm=out["w_nm"])
         sc.log("nano-beam", intensity=round(float(v), 5), radius_nm=round(r * 1e9, 1), radius_xy_nm=np.round(out["w_nm"], 1),
-               flucam_offset_nm=None if off is None else np.round(off, 1), aim=aim is not None,
                secs=round(time.time() - t0, 1), current_readings=self.n_cur - n0, flucam_frames=self.n_flu - f0)
         return out
 

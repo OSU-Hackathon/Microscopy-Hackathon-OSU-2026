@@ -268,6 +268,25 @@ def center_blob(sc: Scope, M: np.ndarray, b, n: int, px: float):
     return d_stage
 
 
+def _picture_rotation(M: np.ndarray) -> np.ndarray:
+    """The orthonormal part of the stage calibration: picture displacement (rows, cols) per true displacement of the
+    view along specimen x and y. M's columns also carry the stage's gain (it moves 0.7-1.0 of what it is asked,
+    differently along x and y), which is divided out; the picture's pixel size is true."""
+    return M / np.linalg.norm(M, axis=0)
+
+
+def picture_to_specimen(M: np.ndarray, off_colrow) -> np.ndarray:
+    """Specimen offset (x, y) m from the view centre of a point seen at off_colrow = (col, row) m from the picture
+    centre (the view would have to move by this to centre the point)."""
+    return np.linalg.solve(_picture_rotation(M), -np.array([off_colrow[1], off_colrow[0]], float))
+
+
+def specimen_to_picture(M: np.ndarray, d_xy) -> np.ndarray:
+    """Inverse of picture_to_specimen: picture offset (col, row) m of a point at specimen offset d_xy (x, y) m."""
+    p = -_picture_rotation(M) @ np.asarray(d_xy, float)
+    return np.array([p[1], p[0]])
+
+
 def particle_defocus(mag: float) -> float:
     """Underfocus that makes small particles visible (Fresnel contrast; near focus a 15 nm MgO cube is invisible at
     46-94 kx on the twin): -5 um at 46 kx, scaling ~1/mag, at least -0.8 um."""
@@ -324,9 +343,10 @@ def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=
                size_nm=round(b.size_px * f.px * 1e9, 1), off_field=round(off, 3))
         # the residual offset (m, camera frame: +col, +row) for anything that aims at the particle (nano-beam)
         sc.particle_off_m = ((b.col - n / 2) * f.px, (b.row - n / 2) * f.px)
+        sc.particle_spec_m = picture_to_specimen(M, sc.particle_off_m)   # the same in specimen (x, y)
         if off < tol:
             return True
-        sc.particle_off_m = None
+        sc.particle_off_m = sc.particle_spec_m = None
         center_blob(sc, M, b, n, f.px)
         return off
     finally:
@@ -371,9 +391,10 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
 # ---------------------------------------------------------------- 4 fine height on the particle (SOP 17)
 def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=3.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9):
     """Eucentric height (= focus) on the centred particle at high magnification, where a few nm of height show.
-    Frames at alpha - d, alpha + d and alpha - d again: the walk between the first two is z x (sin(a + d) -
-    sin(a - d)); the third frame measures the drift (the specimen settles after stage moves) and takes it out.
-    The height is corrected with stage Z. Returns the height found (m) or None."""
+    Frames at alpha - d, + d, - d, + d: the walk between a pair is z x (sin(a + d) - sin(a - d)). The specimen
+    settles after stage moves, so each of the two estimates takes the drift out with the frame at the same tilt on
+    the other side of it. The correction (stage Z) is applied only when the two estimates agree and the walk is
+    along the direction a height error gives. Returns the height found (m) or None."""
     sc.set_mag(mag)
     M = cal.get(size)
     uy = M[:, 1] / np.linalg.norm(M[:, 1])
@@ -383,22 +404,31 @@ def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=3.0, size=512, exposure
     d = math.radians(d_deg)
     try:
         frames = []
-        for a in (a0 - d, a0 + d, a0 - d):
+        for a in (a0 - d, a0 + d, a0 - d, a0 + d):
             sc.tilt_to(a=a)
             f = sc.acquire(size, exposure)
             frames.append((f, time.time()))
         sc.tilt_to(a=a0)
     finally:
         sc.defocus = df0
-    (f1, t1), (f2, t2), (f3, t3) = frames
+    (f1, t1), (f2, t2), (f3, t3), (f4, t4) = frames
+    px = f1.px
     d12, q12 = shift(f1.data, f2.data)
     d13, q13 = shift(f1.data, f3.data)
-    drift = np.asarray(d13) / max(t3 - t1, 1e-3)                      # px per s
-    walk = (np.asarray(d12) - drift * (t2 - t1)) * f1.px
-    z = WALK_SIGN * float(walk @ uy) / (math.sin(a0 + d) - math.sin(a0 - d))
-    ok = q12 >= q_min and q13 >= q_min and abs(z) < z_max
-    sc.log("fine height", mag=mag, z_nm=round(z * 1e9, 1), walk_nm=walk * 1e9, drift_nm_s=drift * f1.px * 1e9,
-           q=(round(q12, 1), round(q13, 1)), applied=ok)
+    d23, q23 = shift(f2.data, f3.data)
+    d24, q24 = shift(f2.data, f4.data)
+    span = math.sin(a0 + d) - math.sin(a0 - d)
+    w_a = (np.asarray(d12) - np.asarray(d13) / max(t3 - t1, 1e-3) * (t2 - t1)) * px          # - to +
+    w_b = -(np.asarray(d23) - np.asarray(d24) / max(t4 - t2, 1e-3) * (t3 - t2)) * px         # + to -, reversed
+    za_, zb_ = WALK_SIGN * float(w_a @ uy) / span, WALK_SIGN * float(w_b @ uy) / span
+    z = 0.5 * (za_ + zb_)
+    walk = 0.5 * (w_a + w_b)
+    perp = float(np.hypot(*(walk - (walk @ uy) * uy)))
+    q = min(q12, q13, q23, q24)
+    ok = (q >= q_min and abs(z) < z_max and abs(za_ - zb_) < max(6e-9, 0.4 * abs(z))
+          and perp < max(0.4e-9, 0.6 * abs(float(walk @ uy))))
+    sc.log("fine height", mag=mag, z_nm=round(z * 1e9, 1), estimates_nm=(round(za_ * 1e9, 1), round(zb_ * 1e9, 1)),
+           walk_nm=walk * 1e9, off_axis_nm=round(perp * 1e9, 2), q=round(q, 1), applied=ok)
     if not ok:
         return None
     sc.move_z(sc.pos.z - z)

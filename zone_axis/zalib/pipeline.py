@@ -33,9 +33,10 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
     stage("2_eucentric_height", S.eucentric_height, sc, cal)
     # what needs the eucentric focus: the beam again (centre, crossover), pivot points (SOP 13)
     stage("2b_align_after_height", col.after_height)
-    # 3-6 for up to three particles: a blob that turns out to hold more than one crystal is left for another one
+    # 3-6 for up to four particles: a blob that holds more than one crystal, or a crystal far from any zone axis
+    # (it does not lie flat), is left for another one
     nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, 330000, tol=0.12) is True)
-    for attempt in range(3):
+    for attempt in range(4):
         # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
         found = stage("3_find_and_centre" + ("" if attempt == 0 else "_%d" % attempt), S.find_and_centre, sc, cal)
         if not found:
@@ -48,16 +49,19 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
         # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
         res["zone_axis"] = stage("5_6_zone_axis" + ("" if attempt == 0 else "_%d" % attempt), nb.run)
         res["patterns"] = nb.n_patterns
-        if nb.status != "cluster":
+        if nb.status == "ok":
             break
+        sc.log("particle given up", reason=nb.status, attempt=attempt)   # a cluster, or no zone axis within reach
         sc.set_mag(46000)                                # away from the cluster, then search again
         f = sc.acquire(256, 0.05)
         sc.move_xy_rel(0.6 * 256 * f.px, 0.3 * 256 * f.px)
     if found:
-        cam = getattr(sc, "crystal_cam_m", None)
+        spec = getattr(sc, "crystal_spec_m", None)
         done = False
-        if cam is not None:
+        if spec is not None:
             # the aligned crystal sat under the beam: bring that point of the picture to the centre (image shift)
+            sc.set_mag(330000)
+            cam = S.specimen_to_picture(cal.get(512), spec)
             done = stage("6b_centre_crystal", S.shift_image, sc, cam)
         if not done:
             # no crystal position from the beam: centre the blob seen in the image instead

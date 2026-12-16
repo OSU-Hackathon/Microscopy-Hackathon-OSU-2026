@@ -69,7 +69,7 @@ def _background(p, row0, col0):
     return med[rb], rb
 
 
-def find_spots(p: np.ndarray, k_sigma=6.0, rel_min=2e-4):
+def find_spots(p: np.ndarray, k_sigma=6.0, rel_min=2e-4, min_cb=2.5e-4):
     """Bragg spots: (xy (n, 2) px (x, y-up) from the central beam, integrated intensities (n,), central beam
     (row, col, r), background-subtracted pattern)."""
     p = p.astype(np.float64)
@@ -84,7 +84,21 @@ def find_spots(p: np.ndarray, k_sigma=6.0, rel_min=2e-4):
     pts = np.argwhere(pk)
     h = int(math.ceil(1.2 * r0))
     I = np.array([np.clip(d[max(0, r - h):r + h + 1, max(0, c - h):c + h + 1], 0, None).sum() for r, c in pts])
-    keep = I > rel_min * max(I.max(), 1) if len(I) else np.zeros(0, bool)
+    if len(I):
+        # real spots against noise peaks: a spot must hold at least min_cb of the central beam (measured: real spots
+        # >= 5e-4, noise peaks ~6e-5 at the exposure used) and stand four times above the noise-peak level, which
+        # is the median of all peaks when there are many (most of them are then noise)
+        hc = int(3 * r0)
+        ra, ca = int(round(row0)), int(round(col0))
+        win = p[max(0, ra - hc):ra + hc + 1, max(0, ca - hc):ca + hc + 1]
+        edge = np.concatenate([win[0], win[-1], win[:, 0], win[:, -1]])
+        cb = float((win - np.median(edge)).sum())
+        floor = min_cb * max(cb, 0.0)
+        if len(I) >= 15:
+            floor = max(floor, 4.0 * float(np.median(I)))
+        keep = (I > rel_min * max(I.max(), 1)) & (I > floor)
+    else:
+        keep = np.zeros(0, bool)
     pts, I = pts[keep], I[keep]
     xy = np.stack([pts[:, 1] - col0, -(pts[:, 0] - row0)], 1).astype(float) if len(pts) else np.zeros((0, 2))
     return xy, I, (row0, col0, r0), d

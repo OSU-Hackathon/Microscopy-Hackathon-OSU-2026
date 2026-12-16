@@ -64,8 +64,7 @@ class NanoBeam:
         self.tau_last = None
         self.delta_bs = np.zeros(2)                  # beam shift from the blob centre to the crystal
         self.status = "none"                         # ok | cluster | failed
-        self.sc.crystal_off_m = None                 # the crystal from the blob centre, camera (col, row) m
-        self.sc.crystal_cam_m = None                 # the crystal from the frame centre at the end of the stage
+        self.sc.crystal_spec_m = None                # the crystal from the view centre at the end, specimen (x, y) m
 
     # ------------------------------------------------------------------ state
     def save(self):
@@ -105,9 +104,9 @@ class NanoBeam:
                 pass
             m.optics.spot_size_index = self.saved["spot"]
             m.optics.intensity = self.saved["intensity"]
-            sc.particle_off_m = None
+            sc.particle_spec_m = None
             ok = bool(self.recentre())
-            target = getattr(sc, "particle_off_m", None)
+            target = getattr(sc, "particle_spec_m", None)        # the particle from the view centre, specimen (x, y)
         m.optics.spot_size_index = self.spot
         m.optics.intensity = nb["v"]
         col.screen_in()
@@ -118,13 +117,11 @@ class NanoBeam:
         except AlignError:
             col.set_bs(nb["c"])
         c = nb["c"]
-        aimed = None
-        if target is not None and nb["aim"] is not None:
-            aimed = nb["aim"] @ np.array(target, float)
-            c = c + aimed
+        if target is not None:
+            c = c + np.asarray(target, float)                    # beam shift moves the beam along specimen x, y
         col.set_bs(c + self.delta_bs)
         sc.log("relocated", particle_centred=ok,
-               aimed_nm=None if target is None else (round(target[0] * 1e9, 1), round(target[1] * 1e9, 1)))
+               aimed_nm=None if target is None else np.round(np.asarray(target) * 1e9, 1))
         return ok
 
     def diffraction_mode(self):
@@ -345,40 +342,44 @@ class NanoBeam:
             u_prev = best[2]
         return False
 
-    def centre_on_crystal(self, d_nm=18.0, min_nm=4.0):
-        """Where the crystal sits under the beam, from its Bragg signal: the summed lattice-node intensity at the
-        present beam position and at +-d_nm along both beam-shift axes; the vertex of the parabola through each
-        triple is the crystal's centre. The beam is moved there, and the offset is kept for the final centring (the
-        blob seen in the image can hold more than one particle, or be off the crystal by a few nm)."""
-        col, nb, sc = self.col, self.nb, self.sc
-        if nb["aim"] is None:
-            return None
-        c0 = col.bs()
-        d = d_nm * 1e-9 / nb["scale"]
+    def centre_on_crystal(self, d_nm=8.0, max_steps=5, gain=1.08):
+        """Put the beam on the crystal whose lattice is followed, from its Bragg signal (the summed intensity at
+        its lattice nodes). The blob seen in the image can hold two particles, with the beam between them: the
+        signal is read at the present beam position and at d_nm to either side along both beam-shift axes, the beam
+        moves to the best of them while that is clearly better, and at the top the vertex of the parabola through
+        the last readings gives the centre. Returns the total move (beam-shift m)."""
+        col, sc = self.col, self.sc
+        d = d_nm * 1e-9
+        c = col.bs()
+        c_start = c.copy()
 
-        def signal(off):
-            col.set_bs(c0 + off)
+        def signal(pos):
+            col.set_bs(pos)
             nd = self.nodes()
             return 0.0 if nd is None else float(nd.I.sum())
 
-        s0 = signal(np.zeros(2))
-        delta = np.zeros(2)
+        steps = [np.array([d, 0.0]), np.array([-d, 0.0]), np.array([0.0, d]), np.array([0.0, -d])]
+        s0 = signal(c)
+        ss = [0.0] * 4
+        for _ in range(max_steps):
+            ss = [signal(c + e) for e in steps]
+            k = int(np.argmax(ss))
+            if ss[k] > gain * s0:
+                c, s0 = c + steps[k], ss[k]
+                continue
+            break
+        fine = np.zeros(2)
         for ax in (0, 1):
-            e = np.zeros(2)
-            e[ax] = d
-            sp, sm = signal(e), signal(-e)
+            sp, sm = ss[2 * ax], ss[2 * ax + 1]
             curv = sp + sm - 2 * s0
-            if s0 > 0 and curv < -0.1 * s0:
-                delta[ax] = float(np.clip(-d * (sp - sm) / (2 * curv), -d, d))
-        if np.hypot(*delta) * nb["scale"] * 1e9 < min_nm:
-            delta = np.zeros(2)
-        col.set_bs(c0 + delta)
-        self.delta_bs = self.delta_bs + delta
-        cam = np.linalg.solve(nb["aim"], self.delta_bs)       # camera (col, row) m from the blob centre
-        sc.crystal_off_m = (float(cam[0]), float(cam[1]))
-        sc.log("crystal centred under the beam", moved_nm=np.round(delta * nb["scale"] * 1e9, 1),
-               crystal_from_blob_nm=np.round(cam * 1e9, 1))
-        return delta
+            if s0 > 0 and curv < -0.05 * s0:
+                fine[ax] = float(np.clip(-d * (sp - sm) / (2 * curv), -d / 2, d / 2))
+        c = c + fine
+        col.set_bs(c)
+        moved = c - c_start
+        self.delta_bs = self.delta_bs + moved
+        sc.log("beam on the crystal", moved_nm=np.round(moved * 1e9, 1), crystal_from_blob_nm=np.round(self.delta_bs * 1e9, 1))
+        return moved
 
     def zone_axis(self, max_iter=9, done_mrad=0.5, min_score=0.6, relocate_deg=0.4, prior_zero=True):
         """Tilt the crystal onto its zone axis.
@@ -397,7 +398,7 @@ class NanoBeam:
                 self.relocate()
                 self.diffraction_mode()
         best = None                                          # (|c|, a, b, c)
-        last, retried, shrink, searched = None, False, 1.0, False
+        last, retried, shrink, searched, tau_tried = None, False, 1.0, False, False
         for it in range(max_iter):
             # far: five patterns at +-1.5 deg; closer: +-0.8 deg; near the axis: nine patterns at +-0.4 and +-0.8 deg
             # (error against ground truth on a tilt grid: 0.3-0.4 mrad, five patterns: 0.4-1.4 mrad)
@@ -411,8 +412,10 @@ class NanoBeam:
                 sc.log("zone axis: weak fit", it=it, score=round(score, 3), **{k: v for k, v in info.items() if k != "per"})
                 if self.ref_basis is None and not searched:      # no lattice yet: a particle far from its zone axis
                     searched = True
-                    if self.far_search():
+                    n_seen = len(D.find_spots(self.pattern().data)[0])
+                    if n_seen >= 1 and self.far_search(rounds=1):
                         continue
+                    self.status = "far"                          # better another particle than a long search
                     break
                 if retried:
                     if best is not None:
@@ -423,6 +426,11 @@ class NanoBeam:
                 self.diffraction_mode()
                 continue
             retried = False
+            if not tau_tried and self.ref_basis is not None:
+                tau_tried = True                             # once the crystal's lattice is known:
+                self.centre_on_crystal()                     # the beam onto that crystal (the blob may hold two)
+                if self.do_null_tau and not self.tau_nulled:
+                    self.null_tau()                          # and the rotation centre
             mag = float(np.hypot(*c))
             sc.log("zone axis", it=it, d_deg=d_deg, c_mrad=c * 1e3, mis_mrad=round(mag * 1e3, 2), score=round(score, 3),
                    alpha_deg=round(math.degrees(p.a), 3), beta_deg=round(math.degrees(p.b), 3),
@@ -475,8 +483,6 @@ class NanoBeam:
             else:
                 self.diffraction_mode()
             self.tau_nulled = False
-            if self.do_null_tau:
-                self.null_tau()
             ok = self.zone_axis()
             if ok:
                 if self.do_null_tau and not self.tau_nulled:
@@ -484,12 +490,15 @@ class NanoBeam:
                 self.relocate()                              # a fresh look at where the particle is
                 self.diffraction_mode()
                 self.centre_on_crystal()
-                # the crystal is under the beam: its place on the camera, for the final centring
-                if self.nb["aim"] is not None:
-                    cam = np.linalg.solve(self.nb["aim"], self.col.bs() - self.nb["c"])
-                    self.sc.crystal_cam_m = (float(cam[0]), float(cam[1]))
-                    self.sc.log("crystal on the camera", from_centre_nm=np.round(cam * 1e9, 1))
-            self.status = "ok" if ok else "failed"
+                # the crystal is under the beam: its place from the view centre in specimen (x, y), for the final
+                # centring
+                d = self.col.bs() - self.nb["c"]
+                self.sc.crystal_spec_m = (float(d[0]), float(d[1]))
+                self.sc.log("crystal from the view centre", specimen_xy_nm=np.round(d * 1e9, 1))
+            if ok:
+                self.status = "ok"
+            elif self.status != "far":
+                self.status = "failed"
         except ClusterError as e:
             self.status = "cluster"
             self.sc.log("nano-beam: cluster", error=str(e))
