@@ -1,0 +1,143 @@
+"""The sequential pipeline. `checkpoint(name, scope)` is an optional development hook (dev_run.py uses it to print
+the twin's ground truth after each stage); the solution passes none."""
+from __future__ import annotations
+
+import time
+import traceback
+
+from autoscript_tem_microscope_client.enumerations import ProjectorMode
+from autoscript_tem_microscope_client.structures import Point
+
+from . import stages as S
+from .checks import check_state, record_reference
+from .align import Column
+from .index import lattices_for
+from .nanobeam import NanoBeam
+from .scope import Scope
+
+
+N_PARTICLES = 4          # particles tried before the picture is taken anyway
+N_NEEDLES = 3            # the same for needles
+
+
+def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> dict:
+    sc = Scope(m, log=log)
+    S.set_profile(sample)                                    # what a particle of this specimen looks like
+    cal = S.Calib(sc)
+    cp = checkpoint or (lambda name, sc: None)
+    res = {"images": [], "stages": {}}
+
+    def stage(name, fn, *a, **k):
+        """One stage: timed, and a failure inside it is logged with its traceback and does not stop the run (the
+        final image must still be taken)."""
+        t = time.time()
+        try:
+            out = fn(*a, **k)
+        except Exception as e:                               # noqa: BLE001
+            out = None
+            res.setdefault("errors", []).append({"stage": name, "error": repr(e)})
+            sc.log("stage failed", stage=name, error=repr(e))
+            log(traceback.format_exc())
+            try:                                             # back to a safe imaging state
+                m.optics.projector_mode = ProjectorMode.IMAGING
+                v = getattr(sc, "img_is", None)              # (the pattern-centring value is for diffraction only)
+                if v is not None:
+                    m.optics.deflectors.image_shift = Point(float(v[0]), float(v[1]))
+                m.detectors.screen.retract()
+            except Exception:
+                pass
+        res["stages"][name] = round(time.time() - t, 1)
+        cp(name, sc)
+        return out
+
+    stage("0_safe_start", S.safe_start, sc)
+    # 1: column alignment by screen current, in the order of the twin's alignment procedure (SOP 6, 8, 9, 10): gun
+    # tilt, C2 aperture and beam shift, gun shift, condenser astigmatism. About 15 s.
+    col = Column(sc)
+    stage("1_align_column", col.run)
+    stage("1b_state_reference", record_reference, sc, col)
+    # 2: height (SOP 12). At the start the specimen can be tens of um from focus; the walk under tilt at 9.5 and
+    # 23 kx (with contrast defocus) brings it to the eucentric height within a few tens of nm.
+    stage("2_eucentric_height", S.eucentric_height, sc, cal)
+    # what needs the eucentric focus: the beam again (centre, crossover), pivot points (SOP 13)
+    stage("2b_align_after_height", col.after_height)
+    # 3-6 for up to four particles: a blob that holds more than one crystal, or a crystal far from any zone axis
+    # (it does not lie flat), is left for another one
+    nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True)
+    nb.lattices = lattices_for(sample)                # the indexed fallback (Xiangchao): phases by specimen name
+    for attempt in range(N_PARTICLES):
+        # prior check (state, and the beam current against the reference; the column again once if it moved)
+        check_state(sc, col, "particle search", current=True, realign=col.run)
+        # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
+        found = stage("3_find_and_centre" + ("" if attempt == 0 else "_%d" % attempt), S.find_and_centre, sc, cal)
+        if not found:
+            sc.log("no particle centred")
+            break
+        # 4: fine height on the particle (SOP 17: focus at high magnification): the walk at 23 kx leaves ~20 nm
+        if attempt == 0:
+            stage("4_fine_height", S.fine_height, sc, cal)
+        # 5/6: nano-beam diffraction on the particle (rotation centre from the pattern, SOP 14), zone-axis tilt.
+        # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
+        nb.last_attempt = attempt == N_PARTICLES - 1
+        check_state(sc, col, "zone axis")
+        res["zone_axis"] = stage("5_6_zone_axis" + ("" if attempt == 0 else "_%d" % attempt), nb.run)
+        res["patterns"] = nb.n_patterns
+        if nb.status == "ok" or nb.last_attempt:
+            break                                        # aligned, or the last one: its picture is taken as it is
+        sc.log("particle given up", reason=nb.status, attempt=attempt)   # a cluster, or no zone axis within reach
+        sc.set_mag(46000)                                # a whole field away (the stage moves 0.5-1.0 of what it is
+        f = sc.acquire(256, 0.05)                        # asked: less would leave this particle in the next search)
+        sc.move_xy_rel(1.3 * 256 * f.px, 0.0)
+    needle = None
+    if not found:
+        # no compact particle anywhere: needles or rods (a straight dark line many times longer than wide). Its
+        # midpoint is centred, the zone axis found by rotating about its long axis, the midpoint centred again (to a
+        # few nm at 23 kx), and the picture taken as for any particle
+        from . import needle as N
+        for attempt in range(N_NEEDLES):
+            needle = stage("3n_centre_needle" + ("" if attempt == 0 else "_%d" % attempt), N.centre_needle, sc, cal)
+            if needle is None:
+                break
+            if attempt == 0:
+                # fine height where the whole needle is in the field (a band across a 330 kx frame has no
+                # position along itself)
+                stage("4n_needle_height", N.needle_height, sc, cal, needle)
+            res["zone_axis"] = stage("5_6_needle_zone_axis" + ("" if attempt == 0 else "_%d" % attempt),
+                                     nb.run_needle, needle)
+            res["patterns"] = nb.n_patterns
+            if nb.status == "ok" or attempt == N_NEEDLES - 1:
+                break
+            sc.log("needle given up", reason=nb.status, attempt=attempt)
+            sc.set_mag(N.NEEDLE_MAG)
+            f = sc.acquire(256, 0.05)
+            sc.move_xy_rel(0.7 * 256 * f.px, 0.0)
+        if needle is not None:
+            stage("6n_centre_needle", N.centre_needle, sc, cal, needle, 8.0, 4)
+            path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
+            if path:
+                res["images"].append(path)
+    if found:
+        spec = getattr(sc, "crystal_spec_m", None)
+        done = False
+        if spec is not None:
+            # the aligned crystal sat under the beam: bring that point of the picture to the centre (image shift)
+            sc.set_mag(S.look_mag(sc))
+            cam = S.specimen_to_picture(cal.get(512), spec)
+            done = stage("6b_centre_crystal", S.shift_image, sc, cam)
+            if done:
+                # verification frame: is a particle where the picture will be taken? (else the blob is centred)
+                done = stage("6c_verify_centre", S.verify_centre, sc) is not False
+        if not done:
+            # no crystal position from the beam: centre the blob seen in the image instead
+            stage("6b_recenter", S.recenter_fine, sc, cal, S.look_mag(sc))
+            stage("6c_centre_image_shift", S.centre_with_image_shift, sc)
+    # 7: HRTEM at Scherzer defocus relative to eucentric focus
+    if needle is None:
+        check_state(sc, col, "HRTEM")
+        path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
+        if path:
+            res["images"].append(path)
+    res["frames"] = sc.n_frames
+    res["alignment"] = col.info
+    res["log"] = sc.history
+    return res

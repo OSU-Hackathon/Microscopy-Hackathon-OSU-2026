@@ -12,3 +12,7 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .DS_Store
+
+# the consolidated worktree links the challenge repo (a symlink, not a folder)
+MLM3_Challenges
+__pycache__/
