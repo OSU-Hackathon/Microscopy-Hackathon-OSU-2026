@@ -54,6 +54,7 @@ class NanoBeam:
         self.J_bt = None                             # tau change (rad) per rad of beam tilt
         self.exposure = None
         self.cb = None                               # transmitted beam on the camera (row, col, radius, total)
+        self.diff_is = None                          # image-shift value that centres the pattern (diffraction)
         self.n_patterns = 0
         self.debug_dir = None                        # development: save every pattern here
         self.do_null_tau = True
@@ -61,6 +62,9 @@ class NanoBeam:
 
     ok_mrad = 4.0          # a zone-axis estimate above this is "poor"
     big_nm = 30.0          # from this size the particle's own centre is used for the final centring
+    # SOP 15, centre the pattern on the camera with the image-shift coils: off. On this column the coils also move
+    # the illuminated area (image-beam shift), so the beam leaves the particle; it needs a compensating beam shift.
+    do_centre_pattern = False
     last_attempt = False   # set by the caller: no further particle will be tried
 
     def reset_particle(self):
@@ -75,11 +79,21 @@ class NanoBeam:
     def save(self):
         m = self.m
         self.saved = dict(intensity=m.optics.intensity, spot=m.optics.spot_size_index, mag=self.sc.mag)
+        i = m.optics.deflectors.image_shift
+        self.sc.img_is = (float(i.x), float(i.y))            # the image shift of the imaging mode
+
+    def _shift_for(self, diffraction: bool):
+        """The image-shift coils move the picture in imaging and the pattern in diffraction (one value on this
+        column): each mode gets its own back when it is entered."""
+        v = self.diff_is if diffraction else getattr(self.sc, "img_is", None)
+        if v is not None:
+            self.m.optics.deflectors.image_shift = Point(float(v[0]), float(v[1]))
 
     def restore_imaging(self):
         """Imaging mode with the saved spread beam at the saved magnification, screen up (the BM-Ceta needs it)."""
         m = self.m
         m.optics.projector_mode = ProjectorMode.IMAGING
+        self._shift_for(False)
         if self.saved:
             m.optics.spot_size_index = self.saved["spot"]
             m.optics.intensity = self.saved["intensity"]
@@ -101,6 +115,7 @@ class NanoBeam:
         current) and aimed at the particle where the last camera frame saw it. Leaves imaging mode."""
         m, sc, col, nb = self.m, self.sc, self.col, self.nb
         m.optics.projector_mode = ProjectorMode.IMAGING
+        self._shift_for(False)
         ok, target = True, None
         if self.recentre is not None:
             try:
@@ -134,6 +149,7 @@ class NanoBeam:
 
     def diffraction_mode(self):
         self.m.optics.projector_mode = ProjectorMode.DIFFRACTION
+        self._shift_for(True)
         try:
             self.m.detectors.screen.retract()
         except Exception:
@@ -148,6 +164,7 @@ class NanoBeam:
         The exposure puts the peak at fw_frac of the full well per frame; the first pattern checks it."""
         m, sc = self.m, self.sc
         m.optics.projector_mode = ProjectorMode.DIFFRACTION
+        self._shift_for(True)
         cl0 = m.optics.camera_length.value.nominal
         frac, px, n = self.col.peak_fraction()
         current = float(m.detectors.screen.measure_current())
@@ -263,10 +280,49 @@ class NanoBeam:
                 best = (len(xy), (row0, col0, r0, D.beam_total(pat.data, row0, col0, r0)))
             if len(xy) <= 1:
                 break
-        col.set_bs(c)
         self.cb = best[1]
-        sc.log("transmitted beam", row_col=np.round(best[1][:2], 1), radius_px=round(best[1][2], 1),
+        if self.do_centre_pattern and self.diff_is is None and best[0] <= 1:
+            self.centre_pattern()                            # once, here where nothing but the beam is in the pattern
+        col.set_bs(c)
+        sc.log("transmitted beam", row_col=np.round(self.cb[:2], 1), radius_px=round(self.cb[2], 1),
                beside_nm=round(d * 1e9), spots_there=best[0])
+
+    def centre_pattern(self, tol_frac=0.03, step=300e-9, max_m=4e-6):
+        """Centre the diffraction pattern on the camera (SOP 15). The transmitted beam can sit 10-20 mrad from the
+        camera centre (projector misalignment), which puts one side of a 26 mrad half-field off the camera: fewer
+        reflections, weaker fits. The image-shift coils move the pattern: two test shifts give the response, one
+        move centres the beam. Called beside the particle (the beam is the brightest disc there).
+        Not used yet (do_centre_pattern): the pattern is centred to a pixel, but with the shift applied no pattern
+        of the particle shows its lattice any more; the coils move the illuminated area too."""
+        m, sc = self.m, self.sc
+        defl = m.optics.deflectors
+        n = self.size
+        row0, col0, r0 = self.cb[:3]
+        i0 = np.array([defl.image_shift.x, defl.image_shift.y], float)
+        off = np.array([n / 2 - row0, n / 2 - col0])
+        if np.hypot(*off) < tol_frac * n:
+            self.diff_is = (float(i0[0]), float(i0[1]))
+            return
+        J = np.zeros((2, 2))
+        for k, e in enumerate((np.array([step, 0.0]), np.array([0.0, step]))):
+            defl.image_shift = Point(float(i0[0] + e[0]), float(i0[1] + e[1]))
+            r, c, _ = D.central_beam(self.pattern().data)
+            J[:, k] = (np.array([r, c]) - np.array([row0, col0])) / step
+        if abs(np.linalg.det(J)) < 1e-3 * float(np.abs(J).max()) ** 2 or not np.isfinite(J).all():
+            defl.image_shift = Point(float(i0[0]), float(i0[1]))
+            self.diff_is = (float(i0[0]), float(i0[1]))
+            sc.log("pattern centring: no response of the pattern to the image shift")
+            return
+        dlt = np.linalg.solve(J, off)
+        dlt *= min(1.0, max_m / max(float(np.hypot(*dlt)), 1e-12))
+        v = i0 + dlt
+        defl.image_shift = Point(float(v[0]), float(v[1]))
+        pat = self.pattern()
+        r, c, _ = D.central_beam(pat.data)
+        self.diff_is = (float(v[0]), float(v[1]))
+        self.cb = (r, c, r0, D.beam_total(pat.data, r, c, r0))
+        sc.log("pattern centred", moved_mrad=np.round(off * pat.rad_per_px * 1e3, 1), image_shift_nm=np.round(dlt * 1e9),
+               left_px=(round(r - n / 2, 1), round(c - n / 2, 1)))
 
     def pattern(self) -> D.Pattern:
         m = self.m
@@ -336,15 +392,19 @@ class NanoBeam:
         return nd
 
     # ------------------------------------------------------------------ 5c beam tilt: null tau
-    def null_tau(self, tol=0.1e-3, max_iter=3, tau_max=6e-3):
+    def null_tau(self, tol=0.1e-3, max_iter=3, tau_max=5.5e-3, min_spots=7):
         """Rotation centre (SOP 14): null the beam tilt off the objective axis. tau is read from the pattern (the
         spot lattice's origin from the central beam, to ~0.02 mrad) and the beam-tilt deflector moved by minus that:
         the lattice origin follows the beam tilt one to one. With the pivot points aligned the beam stays on the
         particle. Every move must reduce |tau|, else it is undone. Returns the remaining tau, or None."""
         m, sc = self.m, self.sc
         nd = self.nodes()
-        if nd is None or nd.n_spots < 3 or np.hypot(*nd.tau) > tau_max:
-            sc.log("beam tilt: skipped (no clean lattice)", spots=None if nd is None else nd.n_spots)
+        if nd is None or nd.n_spots < min_spots or np.hypot(*nd.tau) > tau_max:
+            # (only from a rich pattern, and no more than the largest error seen on this column, 4.5 mrad: on a
+            # sparse pattern the lattice may be a sublattice and its origin one reflection off, and moving the beam
+            # tilt by that spoils every later pattern of the run)
+            sc.log("beam tilt: skipped (no clean lattice)", spots=None if nd is None else nd.n_spots,
+                   tau_mrad=None if nd is None else nd.tau * 1e3)
             return None
         tau = nd.tau
         tau0 = tau.copy()

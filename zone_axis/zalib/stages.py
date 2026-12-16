@@ -46,6 +46,14 @@ def safe_start(sc: Scope):
         m.optics.deflectors.image_shift = Point(0.0, 0.0)
     except Exception:
         pass
+    try:
+        # The beam tilt is this run's rotation-centre correction, found from the first crystal's pattern. A value
+        # left by a run on another specimen (the harness keeps it, and gives the column a new misalignment) adds to
+        # the new error: up to 6 mrad off the objective axis, where the lattice origin of a sparse pattern can be
+        # taken a reflection off.
+        m.optics.deflectors.beam_tilt = Point(0.0, 0.0)
+    except Exception:
+        pass
     try:                                              # imaging at spot 1: 3.3 x the current of spot 3. With the
         m.optics.spot_size_index = IMAGING_SPOT       # 70 um C2 aperture (stage 1) spot 3 leaves the search images
     except Exception:                                 # too noisy (hundreds of false blobs at 46 kx)

@@ -6,6 +6,7 @@ import time
 import traceback
 
 from autoscript_tem_microscope_client.enumerations import ProjectorMode
+from autoscript_tem_microscope_client.structures import Point
 
 from . import stages as S
 from .align import Column
@@ -36,6 +37,9 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             log(traceback.format_exc())
             try:                                             # back to a safe imaging state
                 m.optics.projector_mode = ProjectorMode.IMAGING
+                v = getattr(sc, "img_is", None)              # (the pattern-centring value is for diffraction only)
+                if v is not None:
+                    m.optics.deflectors.image_shift = Point(float(v[0]), float(v[1]))
                 m.detectors.screen.retract()
             except Exception:
                 pass

@@ -18,3 +18,9 @@ findings, pipeline strategy and log. Update its Log after meaningful progress.
   from there, then `git pull` here.
 - `za.prepare` does not reset gun tilt/shift, beam tilt, image shift, the condenser stigmator, the C2 aperture
   position or the pivot points. `zone_axis/scripts/dev/fresh.py` puts them back (the dev runner does it itself).
+- Two twins can run tests in parallel: the app twin (7524) and the headless one (`~/mlm3/start_twin.sh`, 7525).
+  `zone_axis/scripts/dev/batch.sh "<samples>" "<seeds>" [tag]` runs dev runs with one summary line each
+  (`TWIN=headless` for 7525). Runs on the same seed differ (image noise decides which particle is picked): test
+  on several seeds. A full official run prepares specimen i with `seed + i`.
+- [docs/accuracy_overview.md](docs/accuracy_overview.md): where accuracy can still be gained, what the twin
+  simplifies, and the stretch goal of a modified twin.

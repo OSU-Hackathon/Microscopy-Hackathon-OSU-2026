@@ -30,7 +30,11 @@ found × images × max(0, 1 − θ/10 mrad) × max(0, 1 − |Δf − Δf_Scherze
 - `found`: the crystalline object nearest the centre lies within ¼ of the field from the centre.
 - `camera`: 0 if any frame is a damage risk (more than 1e5 e/native px/s). Otherwise it is 0.5^(number of
   saturated frames). The full well is 2500 e per native pixel and frame.
-- The total is the mean over the 8 specimens.
+- The total is the mean over the 8 specimens. A specimen that fails scores 0, so every specimen is worth an eighth.
+- In a full run the harness prepares specimen number i with `seed + i`: with `--seed 2026`, Au 2026, MgO cubes on
+  lacey 2027, small MgO cubes 2028, FeOx 2029, nanotubes 2030, needles 2031, Ag prisms 2032, powder 2033.
+- The harness does not check the image itself, only that a saved file exists; `found` is judged on a fresh frame
+  at the run's last magnification (¼ of its field: 22 nm at 660 kx).
 
 **Test start, per specimen:** `za.prepare()` loads the specimen and applies `twin.randomize=<seed>`. It then
 resets the beam shift, spot size (3), intensity (0.75) and C2 aperture (150), and moves the stage to within
@@ -331,39 +335,116 @@ condenser astigmatism and worked around the rest.
   placeholders; reads timed out and `git push` failed. Work continued in a local clone, `~/mlm3/work`, pushed from
   there.
 
+### Findings from the eight-specimen work (2026-12-16)
+
+- **The eight specimens** (the layout is fixed; the seed only sets the start position, tilt and misalignment):
+
+  | Specimen | Particles | What it needs |
+  |---|---|---|
+  | Au_on_holey_carbon | 8–15 nm spheres, random orientation | a zone axis up to 9° away; thin crystals, 1–3 mrad precision |
+  | MgO_cubes_on_lacey | 15–60 nm cubes on strands, ±2° about [001] | thick crystals, clusters, cubes on strands |
+  | MgO_small_cubes | 10–20 nm cubes | the development specimen |
+  | FeOx_core_shell | 16 nm hematite/FeO, random | two lattices in one particle, 120–250 mrad from a zone: not solved |
+  | nanotubes_on_lacey | 3 nm tubes, 0.08 per µm² | not attempted |
+  | needles_on_holey | ZnO 25 nm × 900 nm, c axis in the film | its own path (`zalib/needle.py`) |
+  | Ag_nanoprisms | 60 nm prisms on the strands, 0.25 per µm²; hBN flakes | not found by the search: not solved |
+  | MgO_Au_ZnO_powder | 30 nm MgO cubes, Au spheres, ZnO rods | the large faceted particle is preferred |
+
+- **The transmitted beam must be known, not guessed.** Near a zone axis a crystal of 30–60 nm empties its
+  transmitted beam into reflections, which are then the brightest discs. The code took the brightest disc for the
+  transmitted beam, so the lattice origin moved by a lattice vector and the fit went wrong by 12–38 mrad (tilt
+  grid on a 40 nm cube). Now a pattern beside the particle gives the beam's place, size and undepleted strength
+  (`NanoBeam.reference_beam`), and every pattern looks for it only there. Same grid: 0.2–0.7 mrad at 10–40 mrad
+  off axis, about 1 mrad at 40–70 mrad with ±1.5° offsets.
+- **Two-beam rocking curve near the axis.** A crystal as thick as its extinction distance has a dip, not a peak,
+  at zero excitation error. `fit_joint(model="twobeam")` fits |sin(π t s_eff)| / (ξ s_eff) with one thickness and
+  one extinction distance: 0.07 mrad against 0.2–0.3 mrad for the kinematic curve on the 40 nm cube, and no worse
+  on the 13 nm cube. Far from the axis the kinematic curve is used (as good there, and faster).
+- **Near the axis the estimates are averaged.** Each nine-pattern measurement names a stage tilt for the zone axis;
+  two that agree within 0.5 mrad, or the mean of three, end the loop. (A 59 nm cube gave estimates scattering
+  0.5–2 mrad and the loop ran to its limit.)
+- **The crystal is followed by its own lattice.** After a tilt step the image-based re-location sometimes centred
+  a neighbour 50–60 nm away, and the final centring did the same (zone axis found to 0.06 mrad, picture centred on
+  the neighbour: score 0). Now a pattern is taken first where the beam is; spots on the locked lattice mean the
+  crystal is still there. If not, the beam is stepped around on rings of 16, 32 and 48 nm until the lattice
+  shows (`NanoBeam.follow`). The image is only the fallback.
+- **Exposure can only be shortened.** The first-pattern check had lengthened the exposure on a thick crystal
+  (depleted beam), and 26 later frames were over-exposed. The check now runs beside the particle, can only
+  shorten, and every later pattern near the full well shortens the next ones. The Flucam peak fraction is never
+  taken below one over the disc's area (all the current in the disc).
+- **A poor result is not a result.** A zone-axis estimate above 4 mrad at the end means the crystal was lost or the
+  blob held two: another particle is taken (up to four), and the stage moves a whole field away first, because a
+  shorter move left the same particle in the next search.
+- **An estimate at the edge of the search range (150 mrad) says only "further that way".** Two such steps are
+  followed (an Au sphere reached its axis 9° away like this); a third is not, nor more than 20° in all (a loop had
+  walked to 47°).
+- **Look magnification by size.** Without an objective aperture a particle shows only as an outline of Fresnel
+  fringes. The detector merges it into one blob while it spans up to about 50 pixels: 330 kx below 11 nm, 200 kx to
+  34 nm, 94 kx above. If the particle is lost there, the next lower step is tried once.
+- **Objective aperture (SOP 16).** Without it the twin gives no mass-thickness or diffraction contrast (cut-off
+  120 mrad). With the 10 µm aperture centred, crystals near a strong reflection are black and carbon strands are
+  solid dark bands. `Column.objective_aperture` centres it by screen current in 0.3 s (truth: 14 mrad off before,
+  0.04 mrad after). The pipeline centres it but does not image with it yet: the detector is tuned on Fresnel
+  outlines and lost particles in aperture images.
+- **Ag prisms sit on the carbon strands** and are no darker than the strands, with or without the aperture; only
+  0.25 per µm². The search does not find them.
+- **Needles** (`zalib/needle.py`): a needle is a straight dark line at 23 kx (whole needle in the 2.8 µm field).
+  - Midpoint to the centre with the stage, looked at again until within 10 nm.
+  - Height from the walk under ±5° α, read across the needle (a twentieth of a pixel): two estimates agree within
+    1 nm.
+  - The beam is set across the needle by its diffraction signal.
+  - The c axis lies in the film, so zone axes follow one another every 10–20° of rotation about the needle. The
+    crystal is rotated about the needle axis in 2° steps over ±10° and left where the reflections off the c* row
+    are strongest; the usual loop takes it from there.
+  - Four seeds: 0.71–0.84, 80–105 s.
+- **A zone axis the scorer does not count.** One Au sphere was aligned to 0.15 mrad on [114] (reflections 220 and
+  311 at 64.8°); the scorer counts indices up to 3 and reads 101 mrad (the angle to [113]). Telling [114] from
+  [113] needs the pattern indexed, which needs the lattice type; see Open questions.
+
 ## 5. Strategy: a sequential pipeline
 
 Each stage is one function with a "done" check. During development, verify each stage against ground truth.
 
-**Status (2026-12-15, night):** `zone_axis/solution.py` runs the whole pipeline: column alignment in SOP order,
-height, particle, fine height, nano-beam diffraction with rotation centre, zone-axis tilt, crystal centring, HRTEM.
+**Status (2026-12-16, morning):** `zone_axis/solution.py` runs the whole pipeline: column alignment in SOP order,
+height, particle or needle, fine height, nano-beam diffraction with rotation centre, zone-axis tilt, crystal
+centring, HRTEM. Five of the eight specimens score.
 
-Five seeds, MgO_small_cubes, `dev_run.py --fast`, fixed harness:
+Development runs (`dev_run.py --fast`, no atoms), with the seed the official run gives each specimen:
 
-| Seed | Score | Misorientation | Focus | Centre offset | Time |
-|---|---|---|---|---|---|
-| 11 | 0.893 | 0.29 mrad | 0.96 | 0.03 | 84 s |
-| 2026 | 0.875 | 0.84 mrad | 1.00 | 0.03 | 82 s |
-| 7 | 0.869 | 0.83 mrad | 0.99 | 0.03 | 85 s |
-| 3 | 0.829 | 0.44 mrad | 0.91 | 0.03 | 79 s |
-| 42 | 0.828 | 1.29 mrad | 0.99 | 0.05 | 69 s |
+| Specimen | Seed | Score | Misorientation | Focus | Time | Other seeds |
+|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 2026 | 0.73, 0.78, 0.62, **0** | 1.5–3.0 mrad; once [114] | 0.94–0.98 | 70–110 s | seed 7: 0.86–0.91 |
+| MgO_cubes_on_lacey | 2027 | 0.81 | 0.3–1.1 mrad | 0.88–0.97 | 90–120 s | seeds 2026, 7, 42, 3: 0.82–0.90 |
+| MgO_small_cubes | 2028 | 0.87–0.88 | 0.4–0.5 mrad | 0.97 | 85–115 s | five seeds: 0.78–0.93, mean 0.86 |
+| FeOx_core_shell | 2029 | 0 | | | | |
+| nanotubes_on_lacey | 2030 | 0 | | | | |
+| needles_on_holey | 2031 | 0.71–0.81 | 0.8–1.7 mrad | 0.90–0.95 | 105–135 s | seeds 2026, 7, 42: 0.81–0.84 |
+| Ag_nanoprisms | 2032 | 0 | | | | |
+| MgO_Au_ZnO_powder | 2033 | 0.83–0.85 | 0.4–1.0 mrad | 0.98 | 90–170 s | seeds 2026, 7: 0.78–0.87 |
 
-Mean 0.859. No over-exposed and no damage-risk frames in any run.
+Expected total: about 0.5 (the first official all-specimen run was 0.05). Times above include runs made while the
+second twin was busy on the same machine; alone, a run takes 80–100 s.
 
-Stage times (typical): alignment 13 s, height 18–24 s, alignment after height 2–4 s, find and centre 11–13 s, fine
-height 2 s, zone axis 19–24 s, HRTEM 2–4 s.
+Run-to-run variation is real: which particle is picked depends on image noise, so the same seed gives different
+runs. Test on several seeds and repeats.
 
-What the remaining 14% is: the time factor (about 4.3% at 80 s), the misorientation (3–13%), the focus (0–9%).
+Stage times (typical): alignment 13–17 s, height 10–25 s, alignment after height 2–5 s, find and centre 11–20 s,
+fine height 2–4 s, zone axis 20–35 s per particle, HRTEM 2–4 s.
 
 **Next:**
-1. Official run with atoms on; the other seven specimens (particle detection and sizes differ).
-2. Precision: average two nine-pattern measurements at the end; a finer focus measure.
-3. Speed: the height stage (two stage calibrations and contrast-defocus trials) is the largest block.
-4. Stretch: how the twin's simplifications limit transfer to a real microscope (see the accuracy overview).
+1. Random orientations (Au, FeOx): index the pattern to refuse zone axes with an index above 3 (needs the lattice
+   type), and a search that does not depend on a first rich pattern.
+2. Ag prisms: a search that tells crystals from carbon (dark field with a displaced objective aperture, or
+   bright-field diffraction contrast with the aperture in).
+3. Image with the objective aperture in: solid particles instead of outlines, and the darkest ones are near a zone
+   axis. The detector must be tuned for it.
+4. Speed: the height stage and the particle search are the largest blocks after the zone axis.
+5. Stretch: how the twin's simplifications limit transfer to a real microscope (`docs/accuracy_overview.md`).
 
 Run: `source zone_axis/env.sh && $PY zone_axis/dev_run.py --sample MgO_small_cubes --seed 11 [--fast]`, which
-prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY -m mlm3.zone_axis
-../zone_axis/solution.py --samples MgO_small_cubes --seed 2026 --port $TWIN_PORT --out ~/mlm3/runs/<name>`.
+prints ground truth after each stage. Several at once: `zone_axis/scripts/dev/batch.sh "<samples>" "<seeds>"
+[tag]` (`TWIN=headless` for the second twin). Official test: `cd MLM3_Challenges && $PY -m mlm3.zone_axis
+../zone_axis/solution.py --seed 2026 --port $TWIN_PORT --out ~/mlm3/runs/<name>`.
 
 
 | # | Stage | Method | Done when |
@@ -371,10 +452,11 @@ prints ground truth after each stage. Official test: `cd MLM3_Challenges && $PY 
 | 0 | Safe start | Read the screen current. Use imaging mode, screen up, a spread beam. Route **every** BM-Ceta frame through a `safe_acquire` guard that predicts the peak e/px/frame and e/px/s and shortens or sums frames. Use the Flucam for any focused beam. | No frame over the full well or the damage limit. |
 | 1 | Column alignment (SOP 5–10, 13) | By screen current: C2 aperture 70 µm, gun tilt, C2 aperture centring and beam shift, gun shift, condenser stigmator; after the height: beam again, pivot points. | Truth: gun tilt, gun shift, pivots 0.000; walk < 100 nm per unit; C2 astigmatism < 0.001. |
 | 2 | Eucentric height (SOP 12) | Walk under α tilt at 9.5 and 23 kx with contrast defocus, corrected with stage Z. | Within about 20 nm. |
-| 3 | Find a particle | Dark compact blobs at 46 kx, centred at 94, 200 and 330 kx; the image-shift response is calibrated at 94 kx. Search again elsewhere when lost. | A blob within 3% of the field at 330 kx. |
+| 3 | Find a particle | Dark compact blobs at 46 kx (then 23 kx), centred at 94 kx and at the look magnification for its size (330, 200 or 94 kx); the image-shift response is calibrated at 94 kx. Search again a field away when lost. No compact particle but straight lines: the needle path. | A blob within 3% of the field at the look magnification. |
 | 4 | Fine height (SOP 17) | Drift-compensated walk on the particle at 330 kx, α ∓5°, two estimates that must agree. | Within a few nm. |
-| 5 | Nano-beam diffraction (SOP 14) | 12 nm beam from the known crossover and growth; aimed at the particle in specimen coordinates; 380 mm camera length after a dose check; lattice lock; beam walked onto the crystal; rotation centre from the lattice origin. | A locked lattice, τ < 0.1 mrad, peak rate < 45% of the damage rate. |
-| 6 | Tilt to the zone axis | Zero-tilt prior; joint Laue fit over 5 patterns (±1.5°, then ±0.8°), then 9 patterns (±0.4° and ±0.8°); tilt to null; relocate after larger tilts; clusters and far-off crystals are left for another particle. | Nine-pattern estimate below 0.5 mrad. |
+| 5 | Nano-beam diffraction (SOP 14) | 12 nm beam from the known crossover and growth; aimed at the particle in specimen coordinates; 380 mm camera length after a dose check; a pattern beside the particle for the transmitted beam and the exposure; lattice lock; beam walked onto the crystal; rotation centre from the lattice origin. | A locked lattice, τ < 0.1 mrad, peak rate < 45% of the damage rate. |
+| 6 | Tilt to the zone axis | Zero-tilt prior; joint Laue fit over 5 patterns (±1.5°, then ±0.8°), then 9 patterns (±0.4° and ±0.8°) with the two-beam curve; tilt to null; the crystal followed by its lattice after each step; near the axis the estimates are averaged. Clusters, far-off crystals and poor results are left for another particle (up to four). | Nine-pattern estimate below 0.5 mrad, or the mean of three. |
+| 5n–6n | Needles | Midpoint centred at 23 kx; height across the needle; beam across the needle by its diffraction signal; rotation about the needle axis (±10° in 2° steps) to the strongest off-row reflections; then stage 6. Up to three needles. | As stage 6; midpoint within 10 nm of the centre. |
 | 7 | Centre and HRTEM (SOP 20) | The aligned crystal's position (where the beam sat) to the frame centre with the image shift; 660 kx; Scherzer defocus. | Crystal within a few nm of the centre; defocus within about 10 nm of Scherzer. |
 
 **Time budget:** the score is divided by (1 + t/1800), so 15 minutes costs about 33%. Aim for under 5 minutes
@@ -403,14 +485,23 @@ Josh/
 
 ## 7. Open questions
 
-- Which particle-detection settings hold across all 8 specimens? Needles, tubes and 60 nm prisms fail the current
-  size and aspect limits; the beam size (12 nm) should follow the particle size.
+- **Indexing.** The scorer counts zone axes with indices up to 3; the fit finds any axis with a two-dimensional
+  pattern ([114] of Au once). Refusing such an axis needs the pattern indexed, and that needs the lattice type and
+  parameters: for a cubic crystal the two shortest reflections and their angle are enough, but a ZnO pattern also
+  fits a cubic indexing with a high index, so a material-blind test would refuse good needles. Should `run()` use
+  what the specimen name says about the material (Au, MgO, ZnO)? It is what an operator knows, but it makes the
+  solution specimen-aware. Not done.
+- **Random orientations** (FeOx, some Au): the nearest counted zone axis is 4–14° away and the first pattern shows
+  three to six spots, from core and shell together. The joint fit needs a lattice to start from.
+- **Ag prisms:** no imaging mode on the twin tells an 8 nm Ag prism on a strand from the strand by darkness. Dark
+  field (objective aperture displaced onto the 220 ring) or bright-field diffraction contrast are the candidates.
+- **Imaging with the objective aperture:** centred, but the particle detector is tuned on Fresnel outlines.
 - C2 aperture: "no walk" leaves the aperture 0.29 units from its true centre, cancelling the fixed lens walk. On
   this column the two cannot be distinguished by any measurement.
-- The stage-to-pattern geometry (+α moves c along −y, +β along +x) is taken from the twin. A real column needs it
-  measured (two extra patterns).
-- Objective astigmatism (SOP 18), coma-free alignment (19), pattern centring (15) and the objective aperture (16)
-  are not done: none affects the score here, but the HRTEM image would gain from 18 and 19.
+- The stage-to-pattern geometry (+α moves c along −y, +β along +x; pattern x, y = specimen x, y) is taken from
+  the twin. A real column needs it measured (two extra patterns).
+- Objective astigmatism (SOP 18; 250–280 nm hidden on the twin), coma-free alignment (19) and pattern centring
+  (15) are not done: none affects the score here, but the HRTEM image would gain from 18 and 19.
 
 ## Log
 
@@ -445,3 +536,16 @@ Josh/
     camera/beam/picture coordinate mix-up, clusters of two crystals, far-off crystals, bad stage calibrations,
     final centring. Added fine height and image-shift centring.
   - First clean sweep: five seeds 0.83–0.89, mean 0.859, 80 s.
+- **2026-12-16 (night, unattended):**
+  - Thick crystals: the transmitted beam was taken from the brightest disc; now from a pattern beside the particle.
+    Two-beam rocking curve near the axis. Estimates averaged near the axis.
+  - The crystal is followed by its lattice after tilt steps and for the final centring.
+  - Exposure can only be shortened; dose estimate bounded by the disc area; per-pattern guard.
+  - Poor results (above 4 mrad) go to another particle; a whole field away between particles.
+  - Look magnification by particle size (330 / 200 / 94 kx).
+  - Objective aperture centred by screen current (SOP 16); not used for imaging yet.
+  - Needles: `zalib/needle.py`, four seeds 0.71–0.84.
+  - MgO_cubes_on_lacey (was 0): five seeds 0.81–0.90. Powder 0.78–0.87. Au 0.62–0.91, once on [114] (0).
+  - Second twin (`~/mlm3/start_twin.sh`, port 7525) used for parallel tests: `TWIN=headless batch.sh ...`.
+  - Dev tools: `far_eval.py` (rocking-curve models on a tilt grid), `objap.py`, `objlook.py`, `look_search.py`,
+    `batch.sh`; `tiltgrid.py` records wide grids with re-location per row.
