@@ -397,6 +397,19 @@ condenser astigmatism and worked around the rest.
     crystal is rotated about the needle axis in 2° steps over ±10° and left where the reflections off the c* row
     are strongest; the usual loop takes it from there.
   - Four seeds: 0.71–0.84, 80–105 s.
+- **The harness keeps the beam tilt from one specimen to the next** and gives the column a new misalignment
+  (`prepare` does not reset it; the dev runner does). The old correction plus the new error reached 6 mrad off the
+  objective axis. On one powder particle the lattice was then locked on a sublattice (220 instead of 200, six
+  spots), its origin was read a reflection off, and the rotation-centre correction moved the beam tilt by a wrong
+  4.9 mrad: every later particle of that run failed. `safe_start` now sets the beam tilt to zero, and the rotation
+  centre is corrected only from a pattern with seven or more indexed spots and by at most 5.5 mrad (the largest
+  true error seen is 4.5 mrad, seed 2033). Test multi-specimen behaviour with the official harness, not only with
+  the dev runner.
+- **Pattern centring (SOP 15), not finished.** The transmitted beam sits 7–19 mrad from the camera centre
+  (projector misalignment, different per seed), so up to a third of the 26 mrad half-field is off the camera. The
+  image-shift coils move the pattern (10.6 mrad per µm) and `NanoBeam.centre_pattern` centres it to a pixel, but
+  with that shift applied no pattern of the particle showed its lattice: the coils also move the illuminated
+  area. It is switched off (`do_centre_pattern`); it needs a compensating beam shift.
 - **A zone axis the scorer does not count.** One Au sphere was aligned to 0.15 mrad on [114] (reflections 220 and
   311 at 64.8°); the scorer counts indices up to 3 and reads 101 mrad (the angle to [113]). Telling [114] from
   [113] needs the pattern indexed, which needs the lattice type; see Open questions.

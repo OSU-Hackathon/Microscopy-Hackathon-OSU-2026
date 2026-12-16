@@ -50,6 +50,11 @@ In order of what it would buy.
 7. **Centre of a large crystal.** For crystals wider than the beam the Bragg signal is flat, so the blob centre is
    used. Edges found with the beam (where the signal halves) would give the crystal's own centre.
 
+8. **Centre the diffraction pattern (SOP 15).** See section 3: it would put the whole pattern on the camera.
+9. **State carried between specimens.** The harness keeps deflector settings from the previous specimen. The
+   pipeline now starts each run from zero beam tilt; gun, C2 aperture, stigmator and pivot points are re-aligned in
+   every run whatever they were.
+
 ## 3. What the twin makes easy and a real column will not
 
 These are places where the pipeline's accuracy is the twin's accuracy. Each is a measurement to add before the
@@ -72,7 +77,7 @@ Alignments in the twin's 20-step procedure that the pipeline does not do:
 
 | SOP step | State | Effect |
 |---|---|---|
-| 15 Centre the pattern with the projector | not done; the pattern sits 9 mrad off the camera centre | field of view is lopsided; no effect on the fit |
+| 15 Centre the pattern with the projector | written, switched off: the image-shift coils centre the pattern to a pixel but also move the illuminated area | the pattern sits 7–19 mrad off the camera centre, so up to a third of the 26 mrad half-field is lost: fewer reflections in the fit |
 | 16 Objective aperture | centred (new), not used | see section 2, item 5 |
 | 18 Objective astigmatism | not done; 250–280 nm hidden | no effect on the score; the HRTEM image is astigmatic |
 | 19 Coma-free alignment | not done beyond the rotation centre; three-fold astigmatism 140–230 nm hidden | as above |

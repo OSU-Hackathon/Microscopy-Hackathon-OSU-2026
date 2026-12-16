@@ -62,6 +62,11 @@ class NanoBeam:
 
     ok_mrad = 4.0          # a zone-axis estimate above this is "poor"
     big_nm = 30.0          # from this size the particle's own centre is used for the final centring
+    # A zone axis fit for a lattice image has a dense pattern. The fit converges just as well on a high-index axis
+    # ([114], [125] of Au: five or six reflections of 0.14 and 0.12 nm spacing, which no image resolves): fewer than
+    # min_nodes lattice points inside field_mrad (the cell of the locked lattice) and another particle is taken.
+    min_nodes = 9.3
+    field_mrad = 23.6
     # SOP 15, centre the pattern on the camera with the image-shift coils: off. On this column the coils also move
     # the illuminated area (image-beam shift), so the beam leaves the particle; it needs a compensating beam shift.
     do_centre_pattern = False
@@ -238,7 +243,7 @@ class NanoBeam:
             N.row_search(self, needle)
             N.across(self, needle, half_nm=24.0)             # the rotation may have moved it a little
             ok = self.zone_axis(prior_zero=False)
-            poor = ok and self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3
+            poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis())
             if ok:
                 self.follow()
                 self.status = "poor" if poor else "ok"
@@ -255,6 +260,29 @@ class NanoBeam:
             self.restore_imaging()
         self.sc.log("nano-beam done", patterns=self.n_patterns, status=self.status)
         return ok
+
+    def sparse_axis(self, max_extra=4) -> bool:
+        """True when the pattern at the axis is that of a high-index zone axis (see min_nodes): the cell of the
+        locked lattice leaves fewer than min_nodes lattice points in the field, and the pattern at the axis has no
+        set of strong spots off that lattice (if it has, the lattice was locked on a sublattice far from the axis
+        and the axis is a dense one)."""
+        if self.ref_basis is None:
+            return False
+        basis = np.asarray(self.ref_basis, float)
+        cell = abs(float(np.linalg.det(basis)))
+        nodes = math.pi * (self.field_mrad * 1e-3) ** 2 / max(cell, 1e-12)
+        if nodes >= self.min_nodes:
+            return False
+        try:
+            nd = self.nodes()
+            n_extra = 0 if nd is None else int(nd.n_extra)   # strong spots off the locked lattice
+        except Exception:                                    # noqa: BLE001
+            n_extra = 0
+        if n_extra >= max_extra:
+            return False
+        self.sc.log("zone axis: sparse pattern, a high-index axis", lattice_points_in_field=round(nodes, 1),
+                    off_lattice=n_extra, basis_mrad=np.round(basis * 1e3, 2))
+        return True
 
     def reference_beam(self, setup=False):
         """The transmitted beam with no crystal in it. The beam is moved beside the particle (a few beam radii), and
@@ -722,7 +750,7 @@ class NanoBeam:
             ok = self.zone_axis()
             # a tilt whose last good measurement is still several mrad off is not an aligned crystal (lost on the
             # way, or two crystals): the caller takes another particle while it has attempts left
-            poor = ok and self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3
+            poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis())
             if ok and not (poor and not self.last_attempt):
                 if self.do_null_tau and not self.tau_nulled:
                     self.null_tau()                          # the lattice is clear now
