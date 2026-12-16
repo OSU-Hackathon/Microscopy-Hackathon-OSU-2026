@@ -65,16 +65,21 @@ sol = least_squares(lambda v: zdir(v[0], v[1], uvw)[:2] * 1e3, [0.0, 0.0])
 za_a, za_b = sol.x
 print("TRUTH zone %s at alpha %.4f beta %.4f deg (residual %.4f mrad)" % (uvw, za_a, za_b, za.zone_misorientation(R, obj["structure"], za_a, za_b)[0]))
 
-nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, 330000, tol=0.12) is True)
+nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True)
 nb.save()
 nb.setup()
 sc.tilt_to(a=math.radians(za_a), b=math.radians(za_b))
 nb.relocate()
-nb.to_diffraction()
+nb.reference_beam(setup=True)
 nb.null_tau()
 rows = []
 k = 0
+RELOC = int(os.environ.get("RELOC", 0))          # relocate the beam on the particle at the start of every row
 for i in range(-N, N + 1):
+    if RELOC:
+        sc.tilt_to(a=math.radians(za_a + i * STEP), b=math.radians(za_b + (-N if i % 2 == 0 else N) * STEP))
+        nb.relocate()
+        nb.diffraction_mode()
     for j in (range(-N, N + 1) if i % 2 == 0 else range(N, -N - 1, -1)):       # serpentine
         a, b = za_a + i * STEP, za_b + j * STEP
         sc.tilt_to(a=math.radians(a), b=math.radians(b))
@@ -82,7 +87,7 @@ for i in range(-N, N + 1):
         pos = sc.pos
         c = zdir(math.degrees(pos.a), math.degrees(pos.b), uvw)[:2]
         np.savez_compressed("%s/g%03d.npz" % (out, k), pat=pat.data.astype(np.float32), rad_per_px=pat.rad_per_px,
-                            lam=pat.lam, i=i, j=j, a=pos.a, b=pos.b, c=c)
+                            lam=pat.lam, i=i, j=j, a=pos.a, b=pos.b, c=c, cb=np.array(nb.cb))
         rows.append((i, j, math.degrees(pos.a), math.degrees(pos.b), c[0] * 1e3, c[1] * 1e3))
         k += 1
 print("saved %d patterns to %s" % (k, out))

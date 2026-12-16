@@ -44,10 +44,25 @@ class Orientation:
     extra: dict = field(default_factory=dict)
 
 
-def central_beam(p: np.ndarray) -> tuple[float, float, float]:
-    """(row, col, radius px) of the transmitted beam: the brightest smooth blob, its half-maximum disc."""
+def central_beam(p: np.ndarray, near=None) -> tuple[float, float, float]:
+    """(row, col, radius px) of the transmitted beam: the brightest smooth blob, its half-maximum disc.
+    near = (row, col, radius[, total]): where the transmitted beam is known to be (from a pattern beside the
+    particle). Near a zone axis a thick crystal's reflections are brighter than its transmitted beam, so the
+    brightest disc is then a reflection: with near, the beam is looked for only within 1.5 radii of that place, with
+    the known radius, and when it is extinguished there the known place is returned."""
     s = ndi.gaussian_filter(p, 3)
-    r0, c0 = np.unravel_index(np.argmax(s), s.shape)
+    if near is not None:
+        ra, ca, rr0 = int(round(near[0])), int(round(near[1])), float(near[2])
+        w = int(max(12, 1.5 * rr0))
+        r_lo, c_lo = max(0, ra - w), max(0, ca - w)
+        sub = s[r_lo:ra + w + 1, c_lo:ca + w + 1]
+        edge = np.concatenate([sub[0], sub[-1], sub[:, 0], sub[:, -1]])
+        if sub.size == 0 or sub.max() < 3.0 * max(float(np.median(edge)), 1e-9):
+            return float(near[0]), float(near[1]), rr0
+        r0, c0 = np.unravel_index(np.argmax(sub), sub.shape)
+        r0, c0 = r0 + r_lo, c0 + c_lo
+    else:
+        r0, c0 = np.unravel_index(np.argmax(s), s.shape)
     win = 60
     sl = (slice(max(0, r0 - win), r0 + win), slice(max(0, c0 - win), c0 + win))
     sub = s[sl]
@@ -58,6 +73,10 @@ def central_beam(p: np.ndarray) -> tuple[float, float, float]:
     w = sub[mk]
     row = sl[0].start + float((rr * w).sum() / w.sum())
     col = sl[1].start + float((cc * w).sum() / w.sum())
+    if near is not None:
+        if math.hypot(row - near[0], col - near[1]) > 1.5 * float(near[2]):
+            return float(near[0]), float(near[1]), float(near[2])
+        return row, col, float(near[2])
     return row, col, max(2.0, math.sqrt(mk.sum() / math.pi))
 
 
@@ -69,11 +88,21 @@ def _background(p, row0, col0):
     return med[rb], rb
 
 
-def find_spots(p: np.ndarray, k_sigma=6.0, rel_min=2e-4, min_cb=2.5e-4):
+def beam_total(p: np.ndarray, row0, col0, r0) -> float:
+    """Integrated counts of the disc at (row0, col0) above its surroundings."""
+    hc = int(3 * r0)
+    ra, ca = int(round(row0)), int(round(col0))
+    win = p[max(0, ra - hc):ra + hc + 1, max(0, ca - hc):ca + hc + 1]
+    edge = np.concatenate([win[0], win[-1], win[:, 0], win[:, -1]])
+    return float((win - np.median(edge)).sum())
+
+
+def find_spots(p: np.ndarray, k_sigma=6.0, rel_min=2e-4, min_cb=2.5e-4, cb=None):
     """Bragg spots: (xy (n, 2) px (x, y-up) from the central beam, integrated intensities (n,), central beam
-    (row, col, r), background-subtracted pattern)."""
+    (row, col, r), background-subtracted pattern). cb: the transmitted beam known from a pattern beside the particle,
+    (row, col, radius, total counts); see central_beam."""
     p = p.astype(np.float64)
-    row0, col0, r0 = central_beam(p)
+    row0, col0, r0 = central_beam(p, near=cb)
     bg, rb = _background(p, row0, col0)
     d = p - bg
     sm = ndi.gaussian_filter(d, max(1.0, 0.4 * r0))
@@ -88,12 +117,9 @@ def find_spots(p: np.ndarray, k_sigma=6.0, rel_min=2e-4, min_cb=2.5e-4):
         # real spots against noise peaks: a spot must hold at least min_cb of the central beam (measured: real spots
         # >= 5e-4, noise peaks ~6e-5 at the exposure used) and stand four times above the noise-peak level, which
         # is the median of all peaks when there are many (most of them are then noise)
-        hc = int(3 * r0)
-        ra, ca = int(round(row0)), int(round(col0))
-        win = p[max(0, ra - hc):ra + hc + 1, max(0, ca - hc):ca + hc + 1]
-        edge = np.concatenate([win[0], win[-1], win[:, 0], win[:, -1]])
-        cb = float((win - np.median(edge)).sum())
-        floor = min_cb * max(cb, 0.0)
+        # (the undepleted beam when it is known: a thick crystal near its zone axis empties the transmitted beam)
+        total = float(cb[3]) if cb is not None and len(cb) > 3 else beam_total(p, row0, col0, r0)
+        floor = min_cb * max(total, 0.0)
         if len(I) >= 15:
             floor = max(floor, 4.0 * float(np.median(I)))
         keep = (I > rel_min * max(I.max(), 1)) & (I > floor)
@@ -309,10 +335,11 @@ def lock_lattice(xy, I, B, tol, o_guess=None):
     return B, o, int(ok.sum())
 
 
-def pattern_nodes(p: Pattern, ref=None, o_guess=None) -> Nodes | None:
+def pattern_nodes(p: Pattern, ref=None, o_guess=None, cb=None) -> Nodes | None:
     """Lattice nodes of a pattern. ref: a known lattice basis (rad) to follow (one crystal across many patterns,
-    also where it shows fewer than three spots); o_guess: its origin (tau, rad) for patterns with too few spots."""
-    xy, I, (row0, col0, r0), d = find_spots(p.data)
+    also where it shows fewer than three spots); o_guess: its origin (tau, rad) for patterns with too few spots;
+    cb: the transmitted beam known from a pattern beside the particle (see central_beam)."""
+    xy, I, (row0, col0, r0), d = find_spots(p.data, cb=cb)
     tol = max(3.0, 0.5 * r0)
     rpp = p.rad_per_px
     if ref is None:
@@ -349,10 +376,20 @@ def stage_to_c(d_ab_rad, theta=0.0, hand=1):
     return v @ np.array([[cs, sn], [-sn, cs]])
 
 
+XI_MIN, XI_MAX = 25e-9, 400e-9              # extinction-distance range of the two-beam fit (m)
+
+
 def fit_joint(nodes: list[Nodes], d_ab: np.ndarray, c_max=0.15, thickness_nm=(5, 10, 20, 40), theta=0.0, hand=1,
-              grid=None):
+              grid=None, model="sinc"):
     """Crystal tilt c0 (rad) at the stage tilt of the first pattern, from patterns taken at stage offsets d_ab
     (k, 2, rad) from it: maximise the mean Laue-model correlation over all patterns with c_k = c0 + stage_to_c(d_k).
+    The rocking curve of a reflection with excitation error s:
+      model "sinc"     |sinc(T s)|: kinematic, one thickness T. Right for thin crystals and, far from the axis, for
+                       any (there only the place of the Laue circle counts).
+      model "twobeam"  |sin(pi t s_eff)| / (xi s_eff), s_eff^2 = s^2 + 1/xi^2: dynamical two-beam, thickness t and
+                       one extinction distance xi for all reflections. A crystal as thick as its extinction distance
+                       has a dip, not a peak, at s = 0, which the kinematic curve cannot follow (tilt grid on a
+                       40 nm MgO cube, nine patterns: 0.07 mrad against 0.2-0.3 mrad).
     Returns (c0, score, T, per-pattern scores)."""
     dc = stage_to_c(np.asarray(d_ab, float), theta, hand)
     ys = []
@@ -362,43 +399,61 @@ def fit_joint(nodes: list[Nodes], d_ab: np.ndarray, c_max=0.15, thickness_nm=(5,
     lam = nodes[0].lam
     pm = max(float(np.hypot(*nd.phi.T).max()) for nd in nodes)
 
-    def scores(cc, T):                          # cc (G, 2) candidate c0 -> (k, G)
+    def curve(S, prm):
+        if model == "sinc":
+            return np.abs(np.sinc(prm[0] * S))
+        t, xi = prm
+        se = np.sqrt(S * S + 1.0 / xi ** 2)
+        return np.abs(np.sin(math.pi * t * se)) / (xi * se)
+
+    def scores(cc, prm):                        # cc (G, 2) candidate c0 -> (k, G)
         out = []
         for nd, y, d in zip(nodes, ys, dc):
             t = nd.tau[None, :] - (cc + d[None, :])
             S = -(nd.phi @ t.T + 0.5 * (nd.phi * nd.phi).sum(1)[:, None]) / lam
-            M = np.abs(np.sinc(T * S))
+            M = curve(S, prm)
             M = M - M.mean(0)
             sd = M.std(0)
             out.append((M * y[:, None]).mean(0) / np.where(sd < 1e-9, np.inf, sd))
         return np.array(out)
 
+    if model == "sinc":
+        prms = [(Tn * 1e-9,) for Tn in thickness_nm]
+        bounds = [(T_MIN, T_MAX)]
+    else:
+        prms = [(t * 1e-9, xi * 1e-9) for t in (8, 14, 20, 28, 40, 55, 75) for xi in (40, 80, 160)]
+        bounds = [(T_MIN, T_MAX), (XI_MIN, XI_MAX)]
     best = None
-    for Tn in thickness_nm:
-        T = Tn * 1e-9
-        step = grid or min(2e-3, 0.4 * lam / (T * pm))
+    for prm in prms:
+        step = grid or min(2e-3, 0.4 * lam / (prm[0] * pm))
         g = np.arange(-c_max, c_max + step / 2, step)
         CX, CY = np.meshgrid(g, g)
         cc = np.stack([CX.ravel(), CY.ravel()], 1)
-        sc = np.concatenate([scores(cc[k:k + 20000], T).mean(0) for k in range(0, len(cc), 20000)])
+        sc = np.concatenate([scores(cc[k:k + 20000], prm).mean(0) for k in range(0, len(cc), 20000)])
         k = int(np.argmax(sc))
         if best is None or sc[k] > best[0]:
-            best = (float(sc[k]), cc[k].copy(), T, step)
-    sc0, c, T, step = best
+            best = (float(sc[k]), cc[k].copy(), prm, step)
+    sc0, c, prm, step = best
+    prm = list(prm)
     for _ in range(60):
         moved = False
         for dv in ((step, 0), (-step, 0), (0, step), (0, -step)):
-            s1 = float(scores((c + np.array(dv))[None], T).mean())
+            s1 = float(scores((c + np.array(dv))[None], prm).mean())
             if s1 > sc0:
                 sc0, c, moved = s1, c + np.array(dv), True
-        for f in (0.85, 1.18):
-            if not T_MIN <= T * f <= T_MAX:
-                continue                                    # keep the thickness physical (a flat model fits anything)
-            s1 = float(scores(c[None], T * f).mean())
-            if s1 > sc0:
-                sc0, T, moved = s1, T * f, True
+        for q in range(len(prm)):
+            for f in (0.85, 1.18):
+                p2 = list(prm)
+                p2[q] *= f
+                if not bounds[q][0] <= p2[q] <= bounds[q][1]:
+                    continue                                # keep it physical (a flat model fits anything)
+                s1 = float(scores(c[None], p2).mean())
+                if s1 > sc0:
+                    sc0, prm, moved = s1, p2, True
         if not moved:
             step /= 2
             if step < 5e-5:
                 break
-    return c, sc0, T, scores(c[None], T)[:, 0]
+    return c, sc0, prm[0], scores(c[None], prm)[:, 0]
+
+

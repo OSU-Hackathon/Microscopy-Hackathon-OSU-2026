@@ -13,6 +13,9 @@ from .nanobeam import NanoBeam
 from .scope import Scope
 
 
+N_PARTICLES = 4          # particles tried before the picture is taken anyway
+
+
 def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> dict:
     sc = Scope(m, log=log)
     cal = S.Calib(sc)
@@ -51,8 +54,8 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
     stage("2b_align_after_height", col.after_height)
     # 3-6 for up to four particles: a blob that holds more than one crystal, or a crystal far from any zone axis
     # (it does not lie flat), is left for another one
-    nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, 330000, tol=0.12) is True)
-    for attempt in range(4):
+    nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True)
+    for attempt in range(N_PARTICLES):
         # 3: find a particle and centre it, refining at 94, 200 and 330 kx (search again elsewhere if it is lost)
         found = stage("3_find_and_centre" + ("" if attempt == 0 else "_%d" % attempt), S.find_and_centre, sc, cal)
         if not found:
@@ -63,10 +66,11 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             stage("4_fine_height", S.fine_height, sc, cal)
         # 5/6: nano-beam diffraction on the particle (rotation centre from the pattern, SOP 14), zone-axis tilt.
         # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
+        nb.last_attempt = attempt == N_PARTICLES - 1
         res["zone_axis"] = stage("5_6_zone_axis" + ("" if attempt == 0 else "_%d" % attempt), nb.run)
         res["patterns"] = nb.n_patterns
-        if nb.status == "ok":
-            break
+        if nb.status == "ok" or nb.last_attempt:
+            break                                        # aligned, or the last one: its picture is taken as it is
         sc.log("particle given up", reason=nb.status, attempt=attempt)   # a cluster, or no zone axis within reach
         sc.set_mag(46000)                                # away from the cluster, then search again
         f = sc.acquire(256, 0.05)
@@ -76,12 +80,12 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
         done = False
         if spec is not None:
             # the aligned crystal sat under the beam: bring that point of the picture to the centre (image shift)
-            sc.set_mag(330000)
+            sc.set_mag(S.look_mag(sc))
             cam = S.specimen_to_picture(cal.get(512), spec)
             done = stage("6b_centre_crystal", S.shift_image, sc, cam)
         if not done:
             # no crystal position from the beam: centre the blob seen in the image instead
-            stage("6b_recenter", S.recenter_fine, sc, cal, 330000)
+            stage("6b_recenter", S.recenter_fine, sc, cal, S.look_mag(sc))
             stage("6c_centre_image_shift", S.centre_with_image_shift, sc)
     # 7: HRTEM at Scherzer defocus relative to eucentric focus
     path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample)

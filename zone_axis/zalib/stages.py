@@ -9,6 +9,7 @@ autofocus() (vendor beam-tilt autofocus) is kept but unused: on the twin it refu
 from __future__ import annotations
 
 import math
+import os
 import time
 from pathlib import Path
 
@@ -292,18 +293,22 @@ def autofocus(sc: Scope, stage_z=True, size=512, exposure=1.0, max_change=20e-6)
 
 
 # ---------------------------------------------------------------- 3 particle search and centring
-def pick_particle(blobs, n, px_nm, dmin_nm=5.0, dmax_nm=60.0, edge=0.1):
-    """The best compact, isolated blob of a plausible size, not at the frame edge, preferring the centre."""
+def pick_particle(blobs, n, px_nm, dmin_nm=5.0, dmax_nm=60.0, edge=0.1, min_contrast=8.5):
+    """The best compact, isolated blob of a plausible size, not at the frame edge, preferring the centre and larger
+    particles. A real particle stands at least min_contrast noise levels above the film at imaging spot 1 (measured:
+    particles 13-17, noise blobs up to 7.4); without that floor a noise blob ends the search in an empty field.
+    Larger particles are preferred (up to 2.5 x for 37 nm and more): they give stronger patterns, and in a mixed
+    powder the large faceted ones lie flat with a zone axis near the film normal."""
     best, best_s = None, -np.inf
     for b in blobs:
         d_nm = b.size_px * px_nm
-        if not (dmin_nm <= d_nm <= dmax_nm):
+        if not (dmin_nm <= d_nm <= dmax_nm) or b.contrast < min_contrast:
             continue
         if min(b.row, b.col, n - b.row, n - b.col) < edge * n:
             continue
         iso = min(b.isolation_px / max(b.size_px, 1.0), 6.0)
         r = math.hypot(b.row - n / 2, b.col - n / 2) / n
-        s = b.contrast * b.compact * (0.5 + iso / 6.0) * (1.2 - r)
+        s = b.contrast * b.compact * (0.5 + iso / 6.0) * (1.2 - r) * float(np.clip(d_nm / 15.0, 0.6, 2.5))
         if s > best_s:
             best, best_s = b, s
     return best
@@ -342,33 +347,54 @@ def particle_defocus(mag: float) -> float:
     return -float(np.clip(5e-6 * 46000 / mag, 0.8e-6, 8e-6))
 
 
-def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=None, max_tiles=9, exposure=0.5):
-    """Look for a particle in the field, then in a square spiral of neighbouring fields. Returns the blob found."""
+def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_nm=None):
+    """Spiral of fields at mag: the first field with a plausible particle; that particle is centred with the stage.
+    want_nm: only a particle of about this size near the centre (the second look after a wide-field find)."""
     sc.set_mag(mag)
     M = cal.get()
     df0 = sc.defocus
-    sc.defocus = df0 + (particle_defocus(mag) if search_defocus is None else search_defocus)
+    sc.defocus = df0 + particle_defocus(mag)
     spiral = [(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
     p0 = sc.pos
     try:
-        for k, (i, j) in enumerate(spiral[:max_tiles]):
+        for k, (i, j) in enumerate(spiral[:tiles]):
             if k:
                 f = sc.acquire(256, 0.05)
                 step = 0.8 * 256 * f.px
                 sc.move_xy(p0.x + i * step, p0.y + j * step)
             f = sc.acquire(size, exposure)
-            lf = lit_fraction(f.data)
-            blobs = find_particles(f.data, f.px * 1e9, dmax_nm=130.0)
-            b = pick_particle(blobs, f.data.shape[0], f.px * 1e9, dmax_nm=110.0)
-            sc.particle_size_nm = None if b is None else float(b.size_px * f.px * 1e9)
-            sc.log("search tile", tile=(i, j), lit=lf, blobs=len(blobs),
-                   pick=None if b is None else (round(b.row), round(b.col), round(b.size_px * f.px * 1e9, 1), round(b.contrast, 1)))
+            n = f.data.shape[0]
+            px_nm = f.px * 1e9
+            if want_nm is None:
+                blobs = find_particles(f.data, px_nm, dmax_nm=130.0)
+                b = pick_particle(blobs, n, px_nm, dmin_nm=dmin_nm, dmax_nm=110.0)
+            else:
+                blobs = []
+                b, _ = locate(f, mag, want_nm, max_r_frac=0.35)
+            sc.log("search tile", mag=mag, tile=(i, j), blobs=len(blobs),
+                   pick=None if b is None else (round(b.row), round(b.col), round(b.size_px * px_nm, 1), round(b.contrast, 1)))
             if b is not None:
-                center_blob(sc, M, b, f.data.shape[0], f.px)
+                sc.particle_size_nm = float(b.size_px * px_nm)
+                center_blob(sc, M, b, n, f.px)
                 return b, f
     finally:
         sc.defocus = df0
     return None, None
+
+
+def search_particle(sc: Scope, cal: Calib, mag=46000, size=1024, search_defocus=None, max_tiles=4, exposure=0.5,
+                    wide_mag=23000, wide_tiles=9):
+    """Look for a particle: a few fields at mag; when they are empty (sparse specimens: prisms, needles), a spiral of
+    fields four times as large at wide_mag for particles of 12 nm and more, then back at mag on what was found.
+    Returns (blob, frame) or (None, None)."""
+    sc.particle_size_nm = None
+    sc.look_fixed = None
+    b, f = _search_at(sc, cal, mag, size, exposure, max_tiles, dmin_nm=5.0)
+    if b is None and wide_mag:
+        bw, fw = _search_at(sc, cal, wide_mag, size, exposure, wide_tiles, dmin_nm=12.0)
+        if bw is not None:
+            b, f = _search_at(sc, cal, mag, size, exposure, 1, dmin_nm=5.0, want_nm=sc.particle_size_nm)
+    return b, f
 
 
 def locate(f, mag, want_nm, max_r_frac=0.3):
@@ -389,9 +415,12 @@ def locate(f, mag, want_nm, max_r_frac=0.3):
         cands = [b for b in blobs
                  if math.hypot(b.row - n / 2, b.col - n / 2) < max_r_frac * n and b.size_px * px_nm >= 5.0]
         if want_nm and mode == "dark":
-            cands = [b for b in cands if 0.45 * want_nm <= b.size_px * px_nm <= 2.2 * want_nm]
+            cands = [b for b in cands if 0.5 * want_nm <= b.size_px * px_nm <= 2.5 * want_nm]
         if cands:
-            return min(cands, key=lambda b: math.hypot(b.row - n / 2, b.col - n / 2) / max(b.contrast, 1e-3) ** 0.5), mode
+            def key(b):
+                like = 1.0 + (abs(math.log(b.size_px * px_nm / want_nm)) if want_nm and mode == "dark" else 0.0)
+                return (math.hypot(b.row - n / 2, b.col - n / 2) + 0.02 * n) / max(b.contrast, 1e-3) ** 0.5 * like
+            return min(cands, key=key), mode
     return None, None
 
 
@@ -408,9 +437,15 @@ def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=
         b, mode = locate(f, mag, getattr(sc, "particle_size_nm", None), max_r_frac)
         if b is None:
             sc.log("recenter: nothing near the centre", mag=mag)
+            if os.environ.get("ZA_DEBUG_DIR"):                       # dev: keep the frame
+                np.savez_compressed("%s/recenter_fail_%d.npz" % (os.environ["ZA_DEBUG_DIR"], sc.n_frames),
+                                    img=f.data.astype(np.float32), px=f.px, want=getattr(sc, "particle_size_nm", None) or 0.0)
             return False
-        if mode == "dark":
-            sc.particle_size_nm = float(b.size_px * f.px * 1e9)      # the dark blob's size is the particle's
+        d_nm = float(b.size_px * f.px * 1e9)
+        want = getattr(sc, "particle_size_nm", None)
+        if mode == "dark" and mag < 150000 and (want is None or 0.6 * want <= d_nm <= 1.7 * want):
+            sc.particle_size_nm = d_nm                               # the dark blob's size is the particle's (at high
+                                                                     # magnification a large particle reads small)
         off = math.hypot(b.row - n / 2, b.col - n / 2) / n
         sc.log("recenter", mag=mag, off_px=(round(b.row - n / 2, 1), round(b.col - n / 2, 1)),
                size_nm=round(b.size_px * f.px * 1e9, 1), off_field=round(off, 3))
@@ -424,6 +459,22 @@ def recenter(sc: Scope, cal: Calib, mag, size=512, exposure=0.3, search_defocus=
         return off
     finally:
         sc.defocus = df0
+
+
+LOOK_MAGS = (330000, 200000, 94000)
+
+
+def look_mag(sc: Scope, small=330000, large=200000, limit_nm=11.0, largest=94000, limit2_nm=34.0) -> float:
+    """The magnification for locating the particle. Without an objective aperture a particle shows mainly as an
+    outline of Fresnel fringes, which the detector merges into one blob while the particle spans up to about 50
+    pixels of a 512-pixel frame: 330 kx for the smallest particles (8 nm spheres), 200 kx from 11 nm, 94 kx from
+    34 nm. (15-17 nm cubes were lost at 330 kx in one run out of three; a 53 nm cube on a carbon strand at 330 kx
+    and, when tilted, at 200 kx.) Once a particle has been centred, the magnification that worked is kept."""
+    fixed = getattr(sc, "look_fixed", None)
+    if fixed:
+        return fixed
+    want = getattr(sc, "particle_size_nm", None) or 0.0
+    return small if want < limit_nm else (large if want < limit2_nm else largest)
 
 
 def recenter_fine(sc: Scope, cal: Calib, mag=330000, tol=0.03, max_iter=3, accept=0.2):
@@ -448,12 +499,16 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
         if b is None:
             return False
         for mg in mags:                                # an intermediate miss is not fatal: the next one looks again
+            if mg > look_mag(sc, small=final_mag) and mg != mags[0]:
+                continue                                 # a large particle: not above the magnification it shows at
             recenter(sc, cal, mg)
             if mg == mags[0] and getattr(sc, "J_is", None) is None:
                 calibrate_image_shift(sc, mg)             # for the final centring; needs contrast, so here
-        ok = recenter_fine(sc, cal, final_mag, tol=tol) is True
-        if ok:
-            return True
+        lm = look_mag(sc, small=final_mag)
+        for cand in [mg for mg in LOOK_MAGS if mg <= lm][:2]:        # lost there: once more one step lower
+            if recenter_fine(sc, cal, cand, tol=tol) is True:
+                sc.look_fixed = cand
+                return True
         sc.log("particle lost while centring; searching elsewhere", attempt=k)
         sc.set_mag(46000)
         f = sc.acquire(256, 0.05)

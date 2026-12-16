@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
+from autoscript_tem_microscope_client.structures import Point
 from autoscript_tem_microscope_client.enumerations import CameraType, ProjectorMode
 from autoscript_tem_microscope_client.structures import StagePosition
 
@@ -46,6 +47,31 @@ class Scope:
         self.history.append(dict(t=round(t, 1), msg=msg, **{k: _plain(v) for k, v in kv.items()}))
         extra = " ".join("%s=%s" % (k, _fmt(v)) for k, v in kv.items())
         self.log_fn("[%6.1fs] %s %s" % (t, msg, extra))
+
+    # ---------------------------------------------------------------- objective aperture
+    def objective(self, inserted: bool) -> bool:
+        """Insert the centred objective aperture (Column.objective_aperture found its place) or retract it. In: for
+        looking at particles (mass-thickness and diffraction contrast: a particle is a solid dark blob, not just an
+        outline of Fresnel fringes). Out: for diffraction (it would cut the pattern) and for the lattice image (it
+        would cut the reflections). Does nothing when the aperture has not been centred."""
+        o = getattr(self, "obj", None)
+        if not o:
+            return False
+        try:
+            mech = self.m.optics.aperture_mechanisms.objective
+            if inserted:
+                if not o.get("in"):
+                    mech.insert()
+                    mech.aperture = next(a for a in mech.apertures if a.name == o["name"])
+                    mech.position = Point(float(o["pos"][0]), float(o["pos"][1]))
+                    o["in"] = True
+            elif o.get("in") is not False:
+                mech.retract()
+                o["in"] = False
+        except Exception as e:                               # noqa: BLE001
+            self.log("objective aperture: could not move it", error=repr(e))
+            return False
+        return True
 
     # ---------------------------------------------------------------- optics
     def set_mag(self, nominal: float) -> float:

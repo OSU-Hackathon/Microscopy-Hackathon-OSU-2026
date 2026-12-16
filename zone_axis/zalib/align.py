@@ -612,6 +612,77 @@ class Column:
         return sg
 
     # ------------------------------------------------------------------ whole stage
+    # ------------------------------------------------------------------ objective aperture (SOP 16)
+    def objective_aperture(self, name="10", reach=150e-6, tol=0.5e-6):
+        """Centre the objective aperture on the beam, by screen current: with a spread beam the current is that of
+        the whole beam while the transmitted beam passes the aperture and a few percent of it (diffuse scattering)
+        when the aperture blocks it. From a position where it passes, the two edges along x and along y are found by
+        bisection and the aperture set midway, twice. The smallest aperture is used: it keeps every reflection out
+        of the image (the strongest contrast of crystals). It is left retracted; Scope.objective(True) inserts it at
+        the place found. Returns the position (m) or raises AlignError."""
+        m, sc = self.m, self.sc
+        t0 = time.time()
+        n0 = self.n_cur
+        mech = m.optics.aperture_mechanisms.objective
+        try:
+            mech.retract()
+        except Exception:
+            pass
+        self.screen_in()
+        I0 = self.current(3)
+        if I0 <= 0:
+            raise AlignError("objective aperture: no beam current on the screen")
+        mech.insert()
+        try:
+            ap = next((a for a in mech.apertures if a.name == name), None) or min(mech.apertures, key=lambda a: a.diameter)
+            mech.aperture = ap
+
+            def passes(q):
+                mech.position = Point(float(q[0]), float(q[1]))
+                return self.current(1) > 0.5 * I0
+
+            def edge(q_in, axis, sign):
+                lo, hi, d = 0.0, None, 4e-6
+                while d <= reach:
+                    q = np.array(q_in, float)
+                    q[axis] += sign * d
+                    if not passes(q):
+                        hi = d
+                        break
+                    lo, d = d, d * 1.6
+                if hi is None:
+                    raise AlignError("objective aperture: no edge within reach")
+                while hi - lo > tol:
+                    mid = 0.5 * (lo + hi)
+                    q = np.array(q_in, float)
+                    q[axis] += sign * mid
+                    lo, hi = (mid, hi) if passes(q) else (lo, mid)
+                return q_in[axis] + sign * 0.5 * (lo + hi)
+
+            p = mech.position
+            q = np.array([p.x, p.y])
+            if not passes(q):                                # look around for a place where the beam passes
+                ring = [q + r * np.array([math.cos(th), math.sin(th)])
+                        for r in np.arange(6e-6, reach, 6e-6) for th in np.arange(0, 2 * math.pi, math.pi / 6)]
+                q = next((x for x in ring if passes(x)), None)
+                if q is None:
+                    raise AlignError("objective aperture: the beam passes nowhere within reach")
+            width = 0.0
+            for _ in range(2):
+                for axis in (0, 1):
+                    e1, e2 = edge(q, axis, -1), edge(q, axis, +1)
+                    q[axis] = 0.5 * (e1 + e2)
+                    width = e2 - e1
+            mech.position = Point(float(q[0]), float(q[1]))
+        finally:
+            mech.retract()
+        sc.obj = {"name": ap.name, "pos": (float(q[0]), float(q[1])), "in": False}
+        self.info["objective_aperture"] = {"name": ap.name, "pos_um": [round(float(v) * 1e6, 2) for v in q],
+                                           "width_um": round(width * 1e6, 1)}
+        sc.log("objective aperture", name=ap.name, pos_um=q * 1e6, width_um=round(width * 1e6, 1),
+               secs=round(time.time() - t0, 2), current_readings=self.n_cur - n0)
+        return q
+
     def _spread(self, intensity):
         """Back to what the imaging stages expect: screen up, beam spread."""
         try:
@@ -635,6 +706,11 @@ class Column:
             except AlignError as e:
                 ok = False
                 sc.log("alignment step skipped", step=name, error=str(e))
+        self._spread(v_spread)
+        try:                                                 # with the beam spread again (SOP 16)
+            self.objective_aperture()
+        except (AlignError, Exception) as e:                 # noqa: BLE001
+            sc.log("alignment step skipped", step="objective aperture", error=str(e))
         self._spread(v_spread)
         sc.log("column aligned", ok=ok, secs=round(time.time() - t0, 1), current_readings=self.n_cur,
                flucam_frames=self.n_flu)
