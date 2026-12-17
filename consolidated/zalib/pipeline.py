@@ -109,6 +109,7 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             # along itself). (consolidation) for every needle tried: another one sits at another height, and the
             # zone-axis tilts then carry it out of the field
             stage("4n_needle_height" + ("" if attempt == 0 else "_%d" % attempt), N.needle_height, sc, cal, needle)
+            nb.last_attempt = attempt == N_NEEDLES - 1       # (consolidation) the fallback fit on the last one only
             res["zone_axis"] = stage("5_6_needle_zone_axis" + ("" if attempt == 0 else "_%d" % attempt),
                                      nb.run_needle, needle)
             res["patterns"] = nb.n_patterns
