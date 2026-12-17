@@ -409,3 +409,9 @@ pick is that far off.
 **FeOx: accept only shell cube axes (after Xiangchao's square net).** Seeds 11/27/42 on headless: 0/3
 (61, 19, 140 mrad), same as before. The particles showed shell zones [-1,1,0] and [-1,2,-1], 35–45 deg from any
 <100>, out of tilt reach, so the gate only moved on to the next particle. Reverted; FeOx is left as it was.
+
+**Correction (17 Dec, later): the Ag step is removed.** `_search_at` already centres the blob it returns, so the
+step moved the stage a second time by the same offset. On MgO cubes on lacey (seed 27, app twin) it lost small
+particles while centring: 2-4 losses per run and 2 of 3 runs scored 0, against no losses on sweeps 2, 7 and 8.
+The Ag gains on seeds 42/77 most likely came from that double move landing by chance. `stages.py` is back to its
+state before e1dacc3. The Ag seed-42 loss (94 kx sees nothing near the centre) stays open.
