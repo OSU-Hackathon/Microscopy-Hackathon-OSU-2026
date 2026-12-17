@@ -390,3 +390,22 @@ until the search gives up (~200 s). Seed 42 fails this way every time; open.
 
 Correction to section 12: the "touching neighbour" reading of the Au losses does not hold. Blobs of 28-45 nm and
 crystals 11-27 nm off the blob centre appear on every Au run, the best ones included.
+
+## 14. Option B (17 Dec, afternoon): Ag search widening kept, FeOx square-net gate tried and reverted
+
+**Ag: centre at 46 kx first when the pick is far off.** On seed 42 the search picked the prism group 0.15–0.25 of
+the 46 kx field off centre; at 94 kx that lies beyond the first recentre's 0.3-field window, so it read "nothing near
+the centre" every time and the particle was lost. `find_and_centre` now centres once at the search magnification
+when the pick would land beyond 0.27 of the 94 kx field. All samples share the code, but the step only runs when a
+pick is that far off.
+
+| Ag seed (app twin) | before (idxfix) | after |
+|---|---|---|
+| 42 | 0 (lost while centring) | 0.666 (2.4 mrad) |
+| 77 | 0 (lost while centring) | 0.817 (0.7 mrad) |
+| 11 | 0.799 | 0 (94 kx missed it even after centring), rerun 0.792 |
+| 27 | 0.757 | 0: the step did not run; 1st particle "far", 2nd ended 0.264 off (limit 0.25) |
+
+**FeOx: accept only shell cube axes (after Xiangchao's square net).** Seeds 11/27/42 on headless: 0/3
+(61, 19, 140 mrad), same as before. The particles showed shell zones [-1,1,0] and [-1,2,-1], 35–45 deg from any
+<100>, out of tilt reach, so the gate only moved on to the next particle. Reverted; FeOx is left as it was.
