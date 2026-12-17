@@ -70,7 +70,7 @@ finding led to. Settling times can be changed for a slower real stage with `ZA_S
 | `ModuleNotFoundError: autoscript_tem_microscope_client` | The AutoScript wheel isn't installed in this Python (step 1) |
 | `ModuleNotFoundError: mlm3` | The command wasn't run from the `MLM3_Challenges` folder |
 | Connection refused | No twin on that port: start the app, or pass `--port` |
-| A specimen scores 0 with `found: false` | The search missed or lost the particle (most often Ag prisms; FeOx and nanotubes are still open, see Results) |
+| A specimen scores 0 with `found: false` | The search missed or lost the particle (most often Ag prisms or nanotubes; see Results) |
 
 ## How it works
 
@@ -83,7 +83,7 @@ finding led to. Settling times can be changed for a slower real stage with `ZA_S
 | Centring | 94, 200 then 330 kx, to 3 % of the field | ~10 s |
 | Fine height | Focus on the particle at 330 kx (±5° frames) | ~10 s |
 | Zone axis | Nano-beam diffraction with a predicted safe dose. A joint Laue fit of 5 or 9 patterns locks the lattice, then the crystal is followed and the beam kept on it until the misorientation is 0.3-1.5 mrad | 15-50 s |
-| Indexed rescue | When the crystal is far off, no axis is within reach, or the axis is high-index: a whole-pattern fit of two patterns 2° apart, using the specimen's phases, names every counted zone axis (\|uvw\| ≤ 3) and tilts to the nearest. If no axis is confirmed, it moves on to another particle (up to 4) | when needed |
+| Indexed rescue | When the crystal is far off, no axis is within reach, or the axis is high-index: a whole-pattern fit of two patterns 2° apart, using the specimen's phases, names every counted zone axis (\|uvw\| ≤ 3) and tilts to the nearest. For FeOx core-shell it targets the shell's cube axes, which are core axes whatever the core variant, anywhere in the goniometer's range (tilts up to ~60°). If no axis is confirmed, it moves on to another particle (up to 4) | when needed |
 | Final record | The crystal is centred by image shift, a check frame confirms it, then HRTEM at Scherzer defocus | ~5 s |
 
 The camera is never driven above about 45 % of its damage rate, so no frame is a damage risk.
@@ -100,7 +100,7 @@ The score per specimen is found × images × (1 − θ/10 mrad) × focus × came
 | Au on holey carbon | 0.79 (5-seed mean) | 5/5 after the zone-naming fix |
 | Ag nanoprisms | 0.76-0.82 when found | ~70 % |
 | Needles on holey carbon | 0.51 | ~78 % |
-| FeOx core-shell | 0 | open: the particles reached are 35-45° from a counted core axis |
+| FeOx core-shell | 0.81 when the shell locks | 1 of 3 seeds: often no particle locks a shell lattice |
 | Nanotubes on lacey carbon | 0 | open: the 3 nm tubes are not found by the search |
 
 Most runs take 200-270 s per specimen. [RESULTS.md](RESULTS.md) has the full log of test runs and fixes.

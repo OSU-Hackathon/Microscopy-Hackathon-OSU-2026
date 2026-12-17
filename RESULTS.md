@@ -415,3 +415,26 @@ step moved the stage a second time by the same offset. On MgO cubes on lacey (se
 particles while centring: 2-4 losses per run and 2 of 3 runs scored 0, against no losses on sweeps 2, 7 and 8.
 The Ag gains on seeds 42/77 most likely came from that double move landing by chance. `stages.py` is back to its
 state before e1dacc3. The Ag seed-42 loss (94 kx sees nothing near the centre) stays open.
+
+## 15. FeOx: shell cube axes within the goniometer's own range (17 Dec, evening)
+
+The FeOx losses at a locked shell zone were blamed on the cube axis being "out of tilt reach". It was out of our own
+limits (alpha +-35, beta +-25 deg, and targets within 25 deg of the present tilt), not the goniometer's: the challenge
+README gives alpha +-70, beta +-30 deg, and the score counts any zone reachable there. Two changes, both only on the
+core-shell path (`core_for` is None for the other specimens):
+
+- `index.targets(..., limits=WIDE_TILT_LIMIT)` (alpha +-65, beta +-28): every cube axis, not only those within 0.5 rad
+  of the beam (`zone_cs`), solved over the whole range by a 1 deg grid plus Newton with a numerical Jacobian (the
+  small-angle Newton missed most targets beyond ~25 deg). Offline, 400 random orientations: a reachable cube axis for
+  77 % (16 % before), solved to < 0.001 mrad.
+- `core_off_axis`: the rescue targets only the shell's cube axes (a core axis whatever the variant); the core-variant
+  guesses (costs within 1 %, 0 of 12 runs) are dropped.
+
+| FeOx seed | Twin | Result |
+|---|---|---|
+| 11 | headless | **0.806**: shell (-1,2,-1) locked, cube axis 35.8 deg away (alpha -19.3, beta -25.1), locked there at 0.22 mrad; scored 0.46 mrad, zone [-1,-2,0] |
+| 27 | app | 0: no shell lock on any particle (2 clusters, 2 far without a lattice) |
+| 42 | headless | 0: no shell lock (2 clusters, 1 far, 1 without a trustworthy fit) |
+
+The first FeOx score of any pipeline. Where the shell locked, the wide tilt converged (1/1); the remaining losses are
+particles that never lock a shell lattice. Possible next step: more particle attempts for FeOx (Xiangchao uses +3).
