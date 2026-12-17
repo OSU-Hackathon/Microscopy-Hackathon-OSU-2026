@@ -239,3 +239,52 @@ particles are used up. Needs a core-shell aware fit, not a threshold change.
   its length) of the centre; otherwise the picture-shift fallback re-finds it (seen working on seeds 11 and 31).
   Needles seeds 5/31/11: 3/3.
 
+
+## 11. Seventh sweep (commit e1a7436) and the needle fixes after it (commit 9249581)
+
+App twin (7524): Au, MgO x2, needles; headless twin (7525): Ag, powder, FeOx. Every run prepares its specimen.
+
+| Sample | 11 | 27 | 31 | 42 | 77 | Mean | Scored | Mean time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 0.800 | 0.832 | 0.854 | 0.671 | 0.759 | 0.783 | 5/5 | 190 |
+| MgO_cubes_on_lacey | 0.799 | 0.873 | 0.802 | 0.792 | 0.853 | 0.824 | 5/5 | 178 |
+| MgO_small_cubes | 0.813 | 0.806 | 0.840 | 0.757 | 0.821 | 0.807 | 5/5 | 204 |
+| FeOx_core_shell | 0 (227 mrad) | 0 (376 mrad) | 0 (167 mrad) | 0 (16 mrad) | 0 (69 mrad) | 0.000 | 0/5 | 347 |
+| needles_on_holey | 0.620 | 0.704 | 0 (not found) | 0.744 | 0.708 | 0.555 | 4/5 | 172 |
+| Ag_nanoprisms | 0.788 | 0.831 | 0.832 | 0.814 | 0.826 | 0.818 | 5/5 | 225 |
+| MgO_Au_ZnO_powder | 0.785 | 0.837 | 0.889 | 0.834 | 0.834 | 0.836 | 5/5 | 160 |
+
+All runs: mean **0.660** over 35 (sweep 6: 0.598, sweep 5: 0.507). **29/30 outside FeOx.** No tracebacks.
+Scored runs: misorientation median 0.77 mrad, max 1.82 (~8% of the score); time factor 0.905.
+
+**Where the remaining score goes (accuracy, not time)**
+- The focus error follows the true eucentric-height error minus ~3 nm on every sample (r ~ 1). The 3 nm is the
+  twin's objective hysteresis (+-6 x hyst constant by the direction of the last focus change); not tuned out (it
+  can't be measured without truth, and approaching from the other side only flips its sign).
+- **Needles were 15-19 nm out of focus** (3/4 scored runs). A truth poller (`scripts_dev/probe_z_poll.py`) showed
+  the eucentric step leaving +1 nm and the 23 kx needle-walk height then moving the stage to +12 nm. A dry run
+  (both height readings, neither applied) on six needle specimens: the 330 kx fine height read the true height to
+  < 1 nm (14.9/14.4, -3.9/-4.0, 4.8/4.7, 18.8/18.9, 24.6/24.7, -8.6/-8.3); the needle walk was 8-17 nm off either
+  way. Needles now use the fine height.
+- **Needles seed 31 (not found)**: zone 0.25 mrad, but the final centring did not recognise the needle at
+  alpha -22.5 and the picture-shift fallback had no reference (the first centring had ended 16 nm off, outside
+  tolerance, so none was kept): 48 nm off, 4 nm beyond the limit. The reference frame and the needle's place in it
+  are now kept on every look, and the fallback aims at that place plus the picture shift.
+
+**Needles after the fixes** (6 seeds):
+
+| Seed | 11 | 27 | 31 | 42 | 77 | 5 |
+|---|---|---|---|---|---|---|
+| Score | 0.835 | 0.818 | 0.891 | 0.824 | 0.744 | 0 (all three needles failed the fit) |
+| Focus error (nm) | -3.7 | -2.6 | -2.8 | -2.9 | -2.7 | -2.5 |
+
+Mean of the five scored 0.822 (sweep 7: 0.694 on its four). Seed 77 ended at 0.23 of the field (limit 0.25) after
+a final centring that read 4 nm on two looks 1.5 s apart; the same needle re-run ended 3 nm from its true centre
+(probe_truth_here), so not reproduced. The picture-shift fallback was seen re-centring after the zone tilt (seed 42).
+
+**Limits seen in these runs**
+- Needles: a specimen where every needle tried is far from an axis (seed 5 here, seed 77 in sweep 6 and in one dry
+  run) ends on the last one at 0. Twice a needle with a touching neighbour (seen ~2x wider after the tilt) was
+  aligned on one crystal while the scorer took the other (seed 31 retest, 299 mrad).
+- FeOx 0/5: found, centred (<= 0.04) and focused (6-9 nm) every time; the zone is 16-376 mrad off (one lattice
+  model for a two-phase pattern). Needs a core-shell aware fit.
