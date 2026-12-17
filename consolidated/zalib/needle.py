@@ -109,29 +109,35 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
                 np.savez_compressed("%s/needle_lost_%d.npz" % (os.environ["ZA_DEBUG_DIR"], sc.n_frames),
                                     img=f.data.astype(np.float32), px=f.px, ref=getattr(sc, "needle_ref", None),
                                     L=like["L_nm"], u=like["u"])
+            piece = False
             if o is None and like is not None:
                 # the chosen needle not recognised (after the zone-axis tilts it can look shorter, or broken up by
-                # diffraction contrast): a piece along the same direction near the centre. Another needle (other
-                # direction, or far) is not taken: then nothing moves (the needle was centred before the tilts)
+                # diffraction contrast). (consolidation) First the whole field against the frame kept when the
+                # needle was centred (holes and other needles move with it): move by how far the picture moved
+                ref = getattr(sc, "needle_ref", None)
+                if ref is not None and ref.shape == f.data.shape and it < max_iter - 1:
+                    from .imaging import shift as _shift
+                    dd, q = _shift(ref, f.data)
+                    if q >= 6:
+                        if np.hypot(*dd) * px_nm <= tol_nm:
+                            sc.log("needle: not recognised; the picture has not moved", look=it, q=round(float(q), 1))
+                            return best
+                        sc.log("needle: not recognised; moved by the picture shift", look=it,
+                               shift_nm=np.round(np.array(dd) * px_nm, 1), q=round(float(q), 1))
+                        S.center_blob(sc, M, _Pt(n / 2 + dd[0], n / 2 + dd[1]), n, f.px)
+                        continue
+                # else a piece along the same direction close to the centre (< 50 nm: a piece's midpoint is not the
+                # needle's, and chasing pieces walked a run off its needle). Otherwise nothing moves (the needle
+                # was centred before the tilts)
                 c = [x for x in nd if is_needle(x, min_len_nm=120.0, min_contrast=4.0)
                      and abs(float(x["u"] @ like["u"])) > 0.97
-                     and math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2) * px_nm < 0.6 * like["L_nm"]]
+                     and math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2) * px_nm < 50.0]
                 o = min(c, key=lambda x: math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2)) if c else None
                 if o is None:
-                    # (consolidation) the whole field against the frame kept when the needle was centred (holes and
-                    # other needles move with it): move by how far the picture moved, then look again
-                    ref = getattr(sc, "needle_ref", None)
-                    if ref is not None and ref.shape == f.data.shape and it < max_iter - 1:
-                        from .imaging import shift as _shift
-                        dd, q = _shift(ref, f.data)
-                        if q >= 6 and np.hypot(*dd) * px_nm > tol_nm:
-                            sc.log("needle: not recognised; moved by the picture shift", look=it,
-                                   shift_nm=np.round(np.array(dd) * px_nm, 1), q=round(float(q), 1))
-                            S.center_blob(sc, M, _Pt(n / 2 + dd[0], n / 2 + dd[1]), n, f.px)
-                            continue
                     sc.log("needle: the chosen one not recognised; left where it was centred", look=it,
                            objects=len(nd))
                     return best
+                piece = True
                 sc.log("needle: the chosen one not recognised; a piece along it near the centre", look=it,
                        length_nm=round(o["L_nm"]))
             if o is None and like is None and it == 0:
@@ -151,7 +157,8 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
             o["off_nm"] = float(np.hypot(*off))
             sc.log("needle", look=it, length_nm=round(o["L_nm"]), width_nm=round(o["W_nm"], 1), off_nm=np.round(off, 1),
                    dir_xy=np.round(o["dir"], 3))
-            best, like = o, o
+            if not piece:
+                best, like = o, o                # (a piece is not the needle: keep looking for the whole one)
             if o["off_nm"] <= tol_nm:
                 sc.needle_ref = np.asarray(f.data, dtype=np.float32)   # (consolidation) for re-finding it later
                 if not confirm or (it > 0 and prev_ok):
@@ -248,20 +255,24 @@ def needle_height(sc: Scope, cal: S.Calib, needle: dict, d_deg=5.0, size=1024, e
     import time
     sc.set_mag(NEEDLE_MAG)
     M = cal.get(size)
-    uy = M[:, 1] / np.linalg.norm(M[:, 1])
     nrm = np.array([-needle["u"][1], needle["u"][0]])        # across the needle, picture (row, col)
-    k = float(uy @ nrm)
+    # alpha walks the picture along the stage y direction, beta along x (same sign and size, measured on the twin:
+    # 56 and 60 nm for +-5 deg at 300 nm). (consolidation) the tilt whose walk is more across the needle: a needle
+    # along the alpha walk was skipped and imaged 33 nm out of focus
+    ka = float(M[:, 1] / np.linalg.norm(M[:, 1]) @ nrm)
+    kb = float(M[:, 0] / np.linalg.norm(M[:, 0]) @ nrm)
+    ax, k = ("a", ka) if abs(ka) >= abs(kb) else ("b", kb)
     if abs(k) < 0.25:
         sc.log("needle height: the needle lies along the walk; skipped", cos=round(k, 2))
         return None
     df0 = sc.defocus
     sc.defocus = df0 + S.particle_defocus(NEEDLE_MAG)
-    a0 = sc.pos.a
+    a0 = getattr(sc.pos, ax)
     d = math.radians(d_deg)
     pts = []
     try:
         for a in (a0 - d, a0 + d, a0 - d, a0 + d):
-            sc.tilt_to(a=a)
+            sc.tilt_to(**{ax: a})
             f = sc.acquire(size, exposure)
             n = f.data.shape[0]
             o = pick_needle(find_needles(f.data, f.px * 1e9), n, needle)
@@ -270,7 +281,7 @@ def needle_height(sc: Scope, cal: S.Calib, needle: dict, d_deg=5.0, size=1024, e
                 break
             pts.append((float((o["mid"] - n / 2) @ nrm) * f.px, time.time()))
     finally:
-        sc.tilt_to(a=a0)
+        sc.tilt_to(**{ax: a0})
         sc.defocus = df0
     if not pts:
         sc.log("needle height: needle not seen at every tilt")
@@ -283,7 +294,7 @@ def needle_height(sc: Scope, cal: S.Calib, needle: dict, d_deg=5.0, size=1024, e
     z = 0.5 * (za_ + zb_)
     ok = abs(za_ - zb_) < max(8e-9, 0.4 * abs(z)) and abs(z) < z_max
     sc.log("needle height", z_nm=round(z * 1e9, 1), estimates_nm=(round(za_ * 1e9, 1), round(zb_ * 1e9, 1)),
-           cos=round(k, 2), applied=ok)
+           cos=round(k, 2), tilt=ax, applied=ok)
     if not ok:
         return None
     sc.move_z(sc.pos.z - z)

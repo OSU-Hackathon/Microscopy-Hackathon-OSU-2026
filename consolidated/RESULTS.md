@@ -153,5 +153,44 @@ Au 5/5 (0.823), MgO lacey 5/5, MgO small 4/5 (the failure was the 20 nm centring
 and junctions; the outline detector discards them with the strands and finds only prisms standing clear of the
 carbon. Ag in sweep 2 (4/5) was the same code: success depends on where the stage lands.
 
-Fifth sweep (all on e67b8b7): to come.
+## 8. Fifth sweep (commit e67b8b7) and the fixes after it
 
+Sweep 5: app twin (7524) Au, MgO x2, needles; headless twin (7525) FeOx, Ag, powder. Nanotubes not run.
+
+| Sample | 11 | 27 | 31 | 42 | 77 | Mean | Scored | Mean time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 0.648 | 0.781 | 0.834 | 0.862 | 0.807 | 0.786 | 5/5 | 171 |
+| MgO_cubes_on_lacey | 0.827 | 0.793 | 0.813 | 0.793 | 0.835 | 0.812 | 5/5 | 181 |
+| MgO_small_cubes | 0.848 | 0.859 | 0.785 | 0.912 | 0.811 | 0.843 | 5/5 | 161 |
+| FeOx_core_shell | 0 (233 mrad) | 0 (80 mrad) | 0 (40 mrad) | 0 (55 mrad) | 0.719 | 0.144 | 1/5 | 339 |
+| needles_on_holey | 0.735 | 0 (164 mrad) | 0 (177 mrad) | 0 (not found) | 0 (242 mrad) | 0.147 | 1/5 | 221 |
+| Ag_nanoprisms | 0 (not found) | 0 (not found) | 0 (not found) | 0 (not found) | 0 (not found) | 0.000 | 0/5 | 207 |
+| MgO_Au_ZnO_powder | 0.817 | 0.752 | 0.853 | 0.825 | 0.831 | 0.816 | 5/5 | 130 |
+
+All runs: mean 0.507 over 35. Au, both MgO and powder 5/5 (MgO small seed 11 confirms the centring fix). On the
+scored runs of sweeps 4-5: misorientation median 0.66 mrad (p90 1.1), defocus error ~5 nm: the score lost is in the
+zero runs, not in accuracy.
+
+Fixes:
+
+1. **Needles (74d13db)**: on three seeds every retry re-centred the needle that had just failed (the move away
+   was shorter than a long needle). Needles given up are now excluded by direction and length.
+   Re-test seeds 27/31/42/77: 4/4, mean 0.761 (sweep 5: 0/4).
+2. **Search step (b1ce921)**: the twin returns a 512 px frame for a 256 px request, so `256 x pixel size` was half
+   the field. Search tiles overlapped by ~70% (25 tiles at 23 kx covered ~7 x 7 um instead of ~13 x 13 um) and the
+   "whole field" moves after a give-up were half a field. Found with a ground-truth probe of the Ag search (tile
+   centres 0.8-1.1 um apart for a 2.8 um field; the stage also moves ~0.82 of what it is asked while reading back
+   the full move). `field_width()` now uses the frame's own size; the spiral steps 0.9 of the field.
+   Ag 0/5 -> **4/5** (0.826, 0.776, 0, 0.808, 0.845); seed 11 on Au 0.891 (96 s), MgO lacey 0.863, MgO small 0.811,
+   powder 0.863; FeOx 27 0.705.
+3. **Needle final centring**: at the zone axis a needle can look broken up by diffraction contrast; the fallback
+   chased the midpoints of pieces and walked one run off its needle (found = false). Now the whole-picture shift
+   against the frame kept at centring comes first, and a piece may move the stage only if it is within 50 nm.
+   Re-test seeds 11/27/31/42: 3/4 (0.844, 0.835, 0, 0.708); the failure was item 4.
+4. **Needle retries**: with the full-field move a run gave up its needle, landed on a field with no needle and ended
+   on no particle at all. Now up to three fields are tried, and if none has a needle the run goes back to the last
+   needle and takes its picture. Seeds 31/77: 2/2.
+5. **Needle height on a needle along the alpha walk** was skipped (one run 33 nm out of focus, score 0.525). The
+   beta tilt walks the picture along stage x with the same sign and size (measured: 60 vs 56 nm for +-5 deg at
+   300 nm), so the tilt whose walk is more across the needle is used. Seed 77: height applied with beta, defocus
+   error 33 -> 15 nm, 0.728; seed 42 0.821.

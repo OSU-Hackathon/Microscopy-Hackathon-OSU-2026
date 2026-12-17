@@ -103,9 +103,26 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
         # few nm at 23 kx), and the picture taken as for any particle
         from . import needle as N
         tried = []                                           # (consolidation) needles given up: not picked again
+        last = None                                          # (needle, stage position) of the last one given up
+        moves = [(0.7, 0.0), (0.0, 0.7), (-1.4, 0.0)]       # fields: away from it, then elsewhere if nothing there
         for attempt in range(N_NEEDLES):
             needle = stage("3n_centre_needle" + ("" if attempt == 0 else "_%d" % attempt), N.centre_needle, sc, cal,
                            avoid=tried)
+            k = 1
+            while needle is None and last is not None and k < len(moves):
+                # (consolidation) no needle in this field: another field (a run gave up its needle, found an empty
+                # field and ended on no particle at all)
+                sc.move_xy_rel(moves[k][0] * S.field_width(sc), moves[k][1] * S.field_width(sc))
+                k += 1
+                needle = stage("3n_centre_needle_%d_%d" % (attempt, k), N.centre_needle, sc, cal, avoid=tried)
+            if needle is None and last is not None:
+                # none found: back to the last needle (its picture is taken as it is)
+                sc.log("needle: no other needle found; back to the last one")
+                p = last[1]
+                sc.move_xy(p.x, p.y)
+                sc.tilt_to(a=p.a, b=p.b)
+                needle = last[0]
+                break
             if needle is None:
                 break
             # fine height where the whole needle is in the field (a band across a 330 kx frame has no position
@@ -120,8 +137,9 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
                 break
             sc.log("needle given up", reason=nb.status, attempt=attempt)
             tried.append(needle)
+            last = (needle, sc.pos)
             sc.set_mag(N.NEEDLE_MAG)
-            sc.move_xy_rel(0.7 * S.field_width(sc), 0.0)
+            sc.move_xy_rel(moves[0][0] * S.field_width(sc), moves[0][1] * S.field_width(sc))
         if needle is not None:
             stage("6n_centre_needle", N.centre_needle, sc, cal, needle, 8.0, 5, confirm=True)
             path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
