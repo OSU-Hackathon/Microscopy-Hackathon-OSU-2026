@@ -229,6 +229,98 @@ def measure_walk(sc: Scope, M: np.ndarray, d_alpha_deg: float, size=512, exposur
     return z, d_img * f0.px, q
 
 
+def measure_beta_walk(sc: Scope, d_deg: float, size=512, exposure=0.2):
+    """Tilt beta by +d_deg and back. Returns (picture walk (rows, cols) m, quality, change of sin(beta))."""
+    b0 = sc.pos.b
+    f0 = sc.acquire(size, exposure)
+    sc.tilt_to(b=b0 + math.radians(d_deg))
+    f1 = sc.acquire(size, exposure)
+    sc.tilt_to(b=b0)
+    d_img, q = shift(f0.data, f1.data)
+    return np.asarray(d_img, float) * f0.px, q, math.sin(b0 + math.radians(d_deg)) - math.sin(b0)
+
+
+BETA_COMP_MIN = 0.6e-6        # beta axis this far (m) from the eucentric height or more: beta tilts are compensated
+
+
+def beta_axis(sc: Scope, cal: Calib, mag=23000, q_min=10.0):
+    """(consolidation) Height of the beta-tilt axis against the eucentric height (alpha), right after
+    eucentric_height. On many double-tilt holders beta is not eucentric: a beta tilt then moves the view by
+    h_beta x d(sin beta) (10 um and 10 deg: 1.7 um) and lowers the specimen by h_beta x (1 - cos beta) (0.15 um, out
+    of focus). The walk under beta gives both: the stage move per unit sin(beta) that holds the view (sc.beta_comp,
+    applied by Scope.tilt_to; checked once with it on and corrected by what is left) and the height (sc.beta_z,
+    which stages.hrtem takes off the defocus). A small tilt first (a 30 um axis stays in the field), then one that
+    makes the walk ~1/6 of the field. Below BETA_COMP_MIN nothing is compensated (both axes eucentric)."""
+    sc.set_mag(mag)
+    M = cal.get()
+    ux = M[:, 0] / np.linalg.norm(M[:, 0])
+    inten0, df0 = sc.m.optics.intensity, sc.defocus
+    sc.m.optics.intensity = HEIGHT_INTENSITY
+    sc.beta_comp, sc.beta_spec, sc.beta_z = None, None, 0.0
+    try:
+        contrast_defocus(sc)
+        field = field_width(sc)
+        h, comp, d = None, None, 0.5
+        for k in range(2):
+            w, q, ds = measure_beta_walk(sc, d, exposure=HEIGHT_EXPOSURE)
+            hk = WALK_SIGN * float(w @ ux) / ds                  # (height of the view) - (beta axis height)
+            sc.log("beta walk", d_beta=d, walk_nm=w * 1e9, h_um=hk * 1e6, q=round(q, 1))
+            if q < q_min:
+                break
+            h, comp, pic = hk, np.linalg.solve(M, -w) / ds, w / ds
+            spec = picture_to_specimen(M, (w[1], w[0])) / ds       # where the view-centre point goes
+            if abs(h) < BETA_COMP_MIN:
+                break
+            d2 = float(np.clip(math.degrees(math.asin(min(1.0, field / 6 / abs(h)))), 0.5, 3.0))
+            if k == 0 and d2 > 1.5 * d:
+                d = d2
+                continue
+            break
+        if h is None or abs(h) < BETA_COMP_MIN:
+            sc.log("beta axis eucentric", h_um=None if h is None else round(h * 1e6, 3))
+            return 0.0
+        sc.beta_comp, sc.beta_spec, sc.beta_z, sc.beta_ref = comp, spec, -h, sc.pos.b
+        sc.beta_pic, sc.beta_M = pic, M
+        sc.beta_hook = lambda mv, dsin: _beta_catch_up_checked(sc, mv, dsin)
+        # with the compensation on, what is left of the walk corrects it (the stage's gain and backlash)
+        w, q, ds = measure_beta_walk(sc, d, exposure=HEIGHT_EXPOSURE)
+        if q >= q_min:
+            sc.beta_comp = comp + np.linalg.solve(M, -w) / ds
+        sc.log("beta axis", height_um=round(sc.beta_z * 1e6, 3), comp_um_per_sin=sc.beta_comp * 1e6,
+               walk_um_per_sin=sc.beta_spec * 1e6, left_nm=w * 1e9, q=round(q, 1))
+        return sc.beta_z
+    finally:
+        sc.m.optics.intensity = inten0
+        sc.defocus = df0
+
+
+def _beta_catch_up_checked(sc: Scope, mv, dsin, mag=23000, size=512, exposure=0.3):
+    """(consolidation) The stage catch-up for beta tilts made in diffraction, checked against the picture: the
+    stage moves 0.6-1.0 of what it is asked (and differently each time), the view's displacement is exact geometry
+    (sc.beta_pic per unit sin(beta), measured by beta_axis). A 23 kx frame before and after the move (a 2.8 um field:
+    the whole support correlates), what is left is moved once more. Leaves magnification and defocus as they were."""
+    mag0, df0 = sc.mag, sc.defocus
+    M = sc.beta_M
+    try:
+        sc.set_mag(mag)
+        sc.defocus = df0 + particle_defocus(mag)
+        f0 = sc.acquire(size, exposure)
+        sc.move_xy_rel(float(mv[0]), float(mv[1]))
+        f1 = sc.acquire(size, exposure)
+        d, q = shift(f0.data, f1.data)
+        want = -np.asarray(sc.beta_pic, float) * dsin                # the picture moves back by the view's walk
+        left = want - np.asarray(d, float) * f0.px
+        fix = None
+        if q >= 8 and np.hypot(*left) > 10e-9:
+            fix = np.linalg.solve(M, left)
+            sc.move_xy_rel(float(fix[0]), float(fix[1]))
+        sc.log("beta catch-up", move_nm=np.round(np.asarray(mv) * 1e9), left_nm=np.round(left * 1e9, 1),
+               q=round(float(q), 1), fixed=fix is not None)
+    finally:
+        sc.set_mag(mag0)
+        sc.defocus = df0
+
+
 HEIGHT_INTENSITY = 0.95       # beam spread over the whole field at 9.5-23 kx
 HEIGHT_EXPOSURE = 0.5         # s; more counts help on supports with little contrast
 
@@ -799,7 +891,11 @@ def hrtem(sc: Scope, out_dir: str, sample: str, mag=330000, size=1024, exposure=
     the frame takes ~2-10 s instead of 8-77 s (the frame is the proof image; the alignment does not use it)."""
     sc.set_mag(mag)
     sc.ensure_imaging()
-    sc.defocus = sc.scherzer()
+    # (consolidation) a non-eucentric beta axis lowers the specimen by beta_z (1 - cos beta): taken off the defocus
+    bz_df = sc.beta_z * (1 - math.cos(sc.pos.b))
+    sc.defocus = sc.scherzer() - bz_df
+    if bz_df:
+        sc.log("hrtem: beta-axis focus term", beta_z_um=round(sc.beta_z * 1e6, 3), df_nm=round(bz_df * 1e9, 1))
     t = time.time()
     f = sc.acquire(size, exposure)
     p = sc.pos

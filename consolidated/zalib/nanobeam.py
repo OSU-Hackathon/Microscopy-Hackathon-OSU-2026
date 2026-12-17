@@ -1112,6 +1112,11 @@ class NanoBeam:
                 # on it by its Bragg signal. One much wider than the beam has a flat signal across it: the centre of
                 # its blob in the image is the better one, taken only if the lattice shows there too (the image may
                 # have found a neighbour).
+                if self.sc.beta_pending_m() > 20e-9:
+                    # (consolidation) non-eucentric beta: the stage catches up (and the particle is centred again)
+                    # before the crystal's place is taken, or the final centring would be off by the catch-up
+                    self.relocate()
+                    self.diffraction_mode()
                 self.follow()
                 big = float(getattr(self.sc, "particle_size_nm", None) or 0.0) >= self.big_nm
                 if big:

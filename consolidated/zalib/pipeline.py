@@ -59,11 +59,18 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
     # 2: height (SOP 12). At the start the specimen can be tens of um from focus; the walk under tilt at 9.5 and
     # 23 kx (with contrast defocus) brings it to the eucentric height within a few tens of nm.
     stage("2_eucentric_height", S.eucentric_height, sc, cal)
+    stage("2a_beta_axis", S.beta_axis, sc, cal)       # (consolidation) a beta axis off the eucentric height
     # what needs the eucentric focus: the beam again (centre, crossover), pivot points (SOP 13)
     stage("2b_align_after_height", col.after_height)
     # 3-6 for up to four particles: a blob that holds more than one crystal, or a crystal far from any zone axis
     # (it does not lie flat), is left for another one
-    nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True)
+    def recentre():
+        if sc.beta_pending_m() > 100e-9:
+            # (consolidation) a non-eucentric beta axis: the stage catch-up for the tilts made in diffraction is good
+            # to ~0.6-1.0 of the move (the stage's gain), so look at 94 kx first (a 640 nm field)
+            S.recenter(sc, cal, 94000)
+        return S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True
+    nb = NanoBeam(sc, col, recentre=recentre)
     nb.core = core_for(sample)                      # (consolidation) FeOx: the core's axes count
     nb.lattices = lattices_for(sample)                # the indexed fallback (Xiangchao): phases by specimen name
     def compact_search():

@@ -52,6 +52,13 @@ class Scope:
         self.mags = sorted(m.optics.magnification.available_values, key=lambda v: v.nominal)
         self.n_frames = 0
         self.history: list[dict] = []
+        # (consolidation) a beta axis off the eucentric height (stages.beta_axis): the stage move (x, y) m per unit
+        # of sin(beta) that keeps the view in place when beta tilts (None: not needed), and the axis height (m)
+        self.beta_comp = None
+        self.beta_spec = None        # where the view-centre point goes, specimen (x, y) m per unit sin(beta)
+        self.beta_ref = 0.0          # the beta the stage compensation is up to date with
+        self.beta_z = 0.0
+        self.beta_hook = None        # stages: the stage catch-up checked against the picture (set by beta_axis)
 
     # ---------------------------------------------------------------- bookkeeping
     def log(self, msg, **kv):
@@ -118,6 +125,8 @@ class Scope:
     def acquire(self, size=512, exposure=0.2, check=True) -> Frame:
         """A BM-Ceta frame, guarded: imaging mode with a spread beam only (the converged beam and diffraction need
         the Flucam / screen-current estimate first, see dose_rate_estimate)."""
+        if self.beta_comp is not None and self.m.optics.projector_mode == ProjectorMode.IMAGING:
+            self.beta_catch_up()                 # beta tilts made in diffraction: the stage follows now
         if check:
             mode = self.m.optics.projector_mode
             inten = self.m.optics.intensity
@@ -187,8 +196,10 @@ class Scope:
         self.settle({"z": z}, 20e-9, SETTLE_XY_S)
 
     def tilt_to(self, a: float | None = None, b: float | None = None):
-        """Absolute tilt (rad) whose last approach is in +alpha / +beta."""
+        """Absolute tilt (rad) whose last approach is in +alpha / +beta. With beta_comp set (a non-eucentric beta
+        axis), a beta change is followed by the stage move that keeps the view where it was."""
         p = self.pos
+        b_old = p.b
         pre = {}
         if a is not None and a < p.a:
             pre["a"] = a - TILT_PRELOAD
@@ -204,6 +215,34 @@ class Scope:
         if tgt:
             self.m.specimen.stage.absolute_move(StagePosition(**tgt))
             self.settle(tgt, TILT_TOL, SETTLE_TILT_S)
+        if b is not None and self.beta_comp is not None:
+            if self.m.optics.projector_mode == ProjectorMode.DIFFRACTION:
+                # a pattern series: the beam follows the crystal (beam shift is exact; the stage moves 0.6-1.0 of
+                # what it is asked, and the nano-beam is ~24 nm wide); the stage catches up in imaging
+                d = self.beta_spec * (math.sin(b) - math.sin(b_old))
+                bs = self.m.optics.deflectors.beam_shift
+                self.m.optics.deflectors.beam_shift = Point(float(bs.x + d[0]), float(bs.y + d[1]))
+            else:
+                self.beta_catch_up()
+
+    def beta_pending_m(self) -> float:
+        """How far (m) the view will move when the stage catches up with the beta tilts made in diffraction."""
+        if self.beta_comp is None:
+            return 0.0
+        return float(np.hypot(*self.beta_spec)) * abs(math.sin(self.pos.b) - math.sin(self.beta_ref))
+
+    def beta_catch_up(self):
+        """Stage move for the beta change since the stage compensation was last applied (non-eucentric beta)."""
+        if self.beta_comp is None:
+            return
+        b = self.pos.b
+        ds = math.sin(b) - math.sin(self.beta_ref)
+        mv = self.beta_comp * ds
+        self.beta_ref = b                    # first: the frames the hook takes do not catch up again
+        if math.hypot(*mv) > 100e-9 and self.beta_hook is not None:
+            self.beta_hook(mv, ds)
+        elif math.hypot(*mv) > 1e-9:
+            self.move_xy_rel(float(mv[0]), float(mv[1]))
 
 
 def wavelength(ht: float) -> float:
