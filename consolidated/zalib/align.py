@@ -78,7 +78,17 @@ class Column:
 
     def current(self, n=1) -> float:
         self.n_cur += n
-        return float(np.mean([self.m.detectors.screen.measure_current() for _ in range(n)]))
+        vals = []
+        for _ in range(n):
+            for k in range(3):                   # (consolidation) the twin's reading sometimes fails with a
+                try:                             # ZeroDivisionError on its side: read again
+                    vals.append(self.m.detectors.screen.measure_current())
+                    break
+                except Exception:                # noqa: BLE001
+                    if k == 2:
+                        raise
+                    time.sleep(0.05)
+        return float(np.mean(vals))
 
     def look(self, size=512, want=120.0):
         """(lit disc or None, px m, n) from a Flucam frame, the exposure following the beam."""

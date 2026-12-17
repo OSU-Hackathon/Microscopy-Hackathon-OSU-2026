@@ -563,3 +563,81 @@ def orientations_from_basis(L, basis_rad, lam_nm, zone=None, max_mrad=15.0):
     ud = np.asarray(zone, float) @ L.A
     ud = ud / np.linalg.norm(ud)
     return [R for R in Rs if abs((R @ ud)[2]) > math.cos(max_mrad * 1e-3)]
+
+
+# ------------------------------------------------------------------ (consolidation) epitaxial core under a shell
+# FeOx core-shell on the twin: the FeO (rock salt) shell and the Fe2O3 (hematite) core share one orientation matrix
+# (specimen.py, epitaxial=True: the two Cartesian frames are the same, a along x, c along z). The shell gives the
+# strong pattern and josh's loop locks its zone axes, but the score counts the core's. A locked shell zone fixes the
+# shell orientation up to the 24 rotations of the cube; each is a different core orientation (12 after the core's own
+# symmetry). Their costs against the pattern (shell + core reflections, index.CompositeLattice) differ only by the
+# core's weak reflections: the best one names the core's axes.
+CORE_SHELL = {"FeOx_core_shell": dict(core="Fe2O3", shell="FeO", both="FeOx")}
+
+
+def _cubic_rotations():
+    out = []
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product((1.0, -1.0), repeat=3):
+            M = np.zeros((3, 3))
+            for i, p in enumerate(perm):
+                M[i, p] = signs[i]
+            if np.linalg.det(M) > 0:
+                out.append(M)
+    return out
+
+
+def _trigonal_rotations():
+    """Proper rotations of -3m with c along z and a 2-fold axis along a (x): hematite (R-3c)."""
+    out = []
+    for k in range(3):
+        c, s = math.cos(2 * math.pi * k / 3), math.sin(2 * math.pi * k / 3)
+        Rz = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+        out += [Rz, Rz @ np.diag([1.0, -1.0, -1.0])]
+    return out
+
+
+def core_for(sample):
+    return CORE_SHELL.get(sample or "")
+
+
+def core_variants(R_shell, shell_zone, Lsh, Lco):
+    """Distinct core orientations (beam frame) for one shell orientation R_shell (known up to the cube's
+    rotations): R g for the 24 cube rotations g, one of each set the core's own rotations make equal. With each,
+    the angle (mrad) from the beam to the nearest core axis, exact from the indexed shell zone (the beam is along
+    it): g^T u against the core's axes. Returns [(V, mis_mrad, uvw)]."""
+    C, H = _cubic_rotations(), _trigonal_rotations()
+    u = np.asarray(shell_zone, float) @ Lsh.A
+    u = u / np.linalg.norm(u)
+    out, gs = [], []
+    for g in C:
+        if any(min(np.abs(g0.T @ g - h).max() for h in H) < 1e-6 for g0 in gs):
+            continue
+        gs.append(g)
+        cosang = np.abs(Lco.Ud @ (g.T @ u))
+        k = int(np.argmax(cosang))
+        out.append((R_shell @ g, float(np.arccos(min(1.0, cosang[k])) * 1e3), Lco.uvw[k].tolist()))
+    return out
+
+
+def variant_costs(Lboth, lam_nm, view, Rs, t_nm):
+    """Cost of each orientation in Rs against one pattern view (pattern_item terms, no refinement; the thickness
+    the better of t and t/2)."""
+    it = pattern_item(view["samp"], view["rmax"], view.get("sth"))
+    sig = view.get("sigma", 0.6)
+    out = []
+    for R in Rs:
+        out.append(min(float(np.sum(_resid_item(Lboth, lam_nm, R, t, 0.01, it, sig, 1 / 30.0) ** 2))
+                       for t in (0.5 * t_nm, t_nm)))
+    return out
+
+
+def cube_axes(Lsh):
+    """The shell lattice with only its cube axes <100> as zone axes: each is a core axis whatever the variant
+    (x, y, z of the shared frame: hematite [100], [120], [001]), so a target there needs no variant choice."""
+    import copy
+    L = copy.copy(Lsh)
+    L.uvw = np.array([(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0), (0, 0, -1)])
+    Ud = L.uvw @ Lsh.A
+    L.Ud = Ud / np.linalg.norm(Ud, axis=1)[:, None]
+    return L

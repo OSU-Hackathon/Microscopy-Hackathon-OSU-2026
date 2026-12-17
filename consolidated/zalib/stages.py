@@ -431,6 +431,9 @@ def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_
             else:
                 blobs = []
                 b, _ = locate(f, mag, want_nm, max_r_frac=0.35)
+            if os.environ.get("ZA_DEBUG_DIR"):                   # dev: keep the search frames
+                np.savez_compressed("%s/search_%d_%d_%d.npz" % (os.environ["ZA_DEBUG_DIR"], mag, i, j),
+                                    img=f.data.astype(np.float32), px=f.px)
             sc.log("search tile", mag=mag, tile=(i, j), blobs=len(blobs),
                    pick=None if b is None else (round(b.row), round(b.col), round(b.size_px * px_nm, 1), round(b.contrast, 1)))
             if needles_stop:
@@ -728,15 +731,24 @@ def centre_with_image_shift(sc: Scope, mag=330000, size=512, exposure=0.3, step=
             sc.log("image-shift centring: no clear response", J=np.round(J, 3), q=np.round(qs, 1))
             return p0 - tgt
         ish, p = i0.copy(), p0
+        best = (np.hypot(*(p0 - tgt)), i0.copy(), p0)            # (consolidation) keep the best measured position
         for _ in range(max_iter):
             ish = ish - np.linalg.solve(J, p - tgt)
             defl.image_shift = Point(float(ish[0]), float(ish[1]))
             p_new = where(sc.acquire(size, exposure))
             if p_new is None:
                 break
-            p = p_new
-            if np.hypot(*(p - tgt)) * 1e9 < tol_nm:
+            r_new = np.hypot(*(p_new - tgt))
+            if r_new > best[0] + 3e-9:                           # worse: another particle was picked up, or the
+                sc.log("image-shift centring: farther than before, back", off_nm=round(r_new * 1e9, 1),
+                       best_nm=round(best[0] * 1e9, 1))         # move went wrong: back to the best one
                 break
+            p = p_new
+            best = (r_new, ish.copy(), p)
+            if r_new * 1e9 < tol_nm:
+                break
+        ish, p = best[1], best[2]
+        defl.image_shift = Point(float(ish[0]), float(ish[1]))
         sc.log("image-shift centring", start_nm=p0 * 1e9, end_nm=p * 1e9, target_nm=tgt * 1e9,
                image_shift_nm=(ish - i0) * 1e9, gain=round(float(gain), 3))
         return p - tgt
@@ -770,11 +782,12 @@ def verify_centre(sc: Scope, size=512, exposure=0.3, max_r_frac=0.35):
 
 
 # ---------------------------------------------------------------- 7 HRTEM
-def hrtem(sc: Scope, out_dir: str, sample: str, mag=330000, size=2048, exposure=0.5, tag="final"):
+def hrtem(sc: Scope, out_dir: str, sample: str, mag=330000, size=1024, exposure=0.5, tag="final"):
     """HRTEM frame at Scherzer defocus (objective set relative to eucentric focus, which autofocus set to 0).
-    330 kx with 2048 px: the same 0.09 nm pixel as 660 kx with 1024 px, but a 184 nm field instead of 90 nm.
-    The run ends at this magnification, so the particle may sit up to 46 nm (a quarter of the field) from the
-    centre instead of 22 nm: a whole needle or a 40 nm cube still counts as centred. About 6 s more per frame."""
+    330 kx (340 kx actual) with 1024 px: a 0.17 nm pixel (the score asks <= 0.2 nm) over a 174 nm field. The run
+    ends at this magnification, so the particle may sit up to ~43 nm (a quarter of the field) from the centre
+    instead of 22 nm at 660 kx: a whole needle or a 40 nm cube still counts as centred. 1024 instead of 2048 px:
+    the frame takes ~2-10 s instead of 8-77 s (the frame is the proof image; the alignment does not use it)."""
     sc.set_mag(mag)
     sc.ensure_imaging()
     sc.defocus = sc.scherzer()

@@ -11,7 +11,7 @@ from autoscript_tem_microscope_client.structures import Point
 from . import stages as S
 from .checks import check_state, record_reference
 from .align import Column
-from .index import lattices_for
+from .index import core_for, lattices_for
 from .nanobeam import NanoBeam
 from .scope import Scope
 
@@ -64,6 +64,7 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
     # 3-6 for up to four particles: a blob that holds more than one crystal, or a crystal far from any zone axis
     # (it does not lie flat), is left for another one
     nb = NanoBeam(sc, col, recentre=lambda: S.recenter_fine(sc, cal, S.look_mag(sc), tol=0.12) is True)
+    nb.core = core_for(sample)                      # (consolidation) FeOx: the core's axes count
     nb.lattices = lattices_for(sample)                # the indexed fallback (Xiangchao): phases by specimen name
     def compact_search():
         found = False
@@ -104,10 +105,10 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             needle = stage("3n_centre_needle" + ("" if attempt == 0 else "_%d" % attempt), N.centre_needle, sc, cal)
             if needle is None:
                 break
-            if attempt == 0:
-                # fine height where the whole needle is in the field (a band across a 330 kx frame has no
-                # position along itself)
-                stage("4n_needle_height", N.needle_height, sc, cal, needle)
+            # fine height where the whole needle is in the field (a band across a 330 kx frame has no position
+            # along itself). (consolidation) for every needle tried: another one sits at another height, and the
+            # zone-axis tilts then carry it out of the field
+            stage("4n_needle_height" + ("" if attempt == 0 else "_%d" % attempt), N.needle_height, sc, cal, needle)
             res["zone_axis"] = stage("5_6_needle_zone_axis" + ("" if attempt == 0 else "_%d" % attempt),
                                      nb.run_needle, needle)
             res["patterns"] = nb.n_patterns
@@ -118,7 +119,7 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             f = sc.acquire(256, 0.05)
             sc.move_xy_rel(0.7 * 256 * f.px, 0.0)
         if needle is not None:
-            stage("6n_centre_needle", N.centre_needle, sc, cal, needle, 8.0, 4)
+            stage("6n_centre_needle", N.centre_needle, sc, cal, needle, 8.0, 5, confirm=True)
             path, _ = stage("7_hrtem", S.hrtem, sc, out_dir, sample) or (None, None)
             if path:
                 res["images"].append(path)
@@ -134,8 +135,14 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             cam = S.specimen_to_picture(cal.get(512), spec)
             done = stage("6b_centre_crystal", S.shift_image, sc, cam)
             if done:
-                # verification frame: is a particle where the picture will be taken? (else the blob is centred)
-                done = stage("6c_verify_centre", S.verify_centre, sc) is not False
+                # verification frame: is a particle where the picture will be taken?
+                ok = stage("6c_verify_centre", S.verify_centre, sc) is not False
+                if not ok:
+                    # (consolidation) the diffraction placed the aligned crystal here; a blob farther off is likely a
+                    # neighbour (dense fields of small cubes: the stage re-centring hopped between three and centred
+                    # the wrong one, 81 mrad off). Only a blob within ~20 nm (or one particle size) is centred.
+                    r_nm = max(20.0, float(getattr(sc, "particle_size_nm", None) or 12.0))
+                    stage("6c_centre_near", S.centre_with_image_shift, sc, max_r_frac=r_nm / 174.0)
         if not done:
             # no crystal position from the beam: centre the blob seen in the image instead
             stage("6b_recenter", S.recenter_fine, sc, cal, S.look_mag(sc))

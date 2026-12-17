@@ -61,6 +61,8 @@ class NanoBeam:
         self.debug_dir = None                        # development: save every pattern here
         self.do_null_tau = True
         self.lattices = []                           # phases of the specimen (index.lattices_for): the indexed fallback
+        self.core = None                             # (consolidation) index.core_for: an epitaxial core whose axes count
+        self.core_hyps = None
         self.reset_particle()
 
     ok_mrad = 4.0          # a zone-axis estimate above this is "poor"
@@ -250,7 +252,7 @@ class NanoBeam:
             N.across(self, needle, half_nm=24.0)             # the rotation may have moved it a little
             ok = self.zone_axis(prior_zero=False)
             poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis()
-                           or self.composite_off_axis())
+                           or self.composite_off_axis() or self.core_off_axis())
             if not ok or poor:
                 ok, poor = self.rescue(ok, poor)
             if ok:
@@ -306,6 +308,44 @@ class NanoBeam:
         off = r["mis_mrad"] > self.ok_mrad
         sc.log("composite check", zone=r["zone"], mis_mrad=round(r["mis_mrad"], 1), off_axis=off)
         self.composite_fit = r
+        return off
+
+    def core_off_axis(self, top=2) -> bool:
+        """(consolidation) A core-shell specimen (index.CORE_SHELL): when the locked lattice is a zone of the shell,
+        the core orientations it allows (index.core_variants) are scored against this pattern; True (and
+        self.core_hyps, best first, for the rescue) when the best one puts no core axis within ok_mrad of the beam."""
+        self.core_hyps = None
+        cs = self.core
+        if cs is None or self.ref_basis is None:
+            return False
+        sc, lam = self.sc, self.lam * 1e9
+        try:
+            Lsh, Lco, Lboth = X._lattice(cs["shell"]), X._lattice(cs["core"]), X._lattice(cs["both"])
+            zs = X.zone_from_basis(Lsh, self.ref_basis, lam)
+            if zs is None:
+                return False                                 # not a shell zone: the usual checks decide
+            Rsh = X.orientations_from_basis(Lsh, self.ref_basis, lam, zone=zs[0])
+            if not Rsh:
+                return False
+            V = X.core_variants(Rsh[0], zs[0], Lsh, Lco)
+            v = self.index_view()
+            t_nm = float(getattr(sc, "particle_size_nm", None) or 16.0)
+            costs = X.variant_costs(Lboth, lam, v, [x[0] for x in V], t_nm)
+        except Exception as e:                               # noqa: BLE001  a failed check says nothing
+            sc.log("core check failed", error="%s: %s" % (type(e).__name__, e))
+            return False
+        order = np.argsort(costs)
+        p = sc.pos
+        Sn = X.stage_R((p.a, p.b))
+        best = V[order[0]]
+        # a cube axis of the shell is a core axis whatever the variant ([100], [120] or [001] of hematite)
+        off = best[1] > self.ok_mrad
+        sc.log("core check", shell_zone=zs[0], variants=len(V), costs=[round(float(costs[k]), 3) for k in order[:4]],
+               core_zone=best[2], core_mis_mrad=round(best[1], 1), off_axis=off)
+        if off:
+            # first a cube axis of the shell if one is within reach (certain), then the best core variants
+            self.core_hyps = [(0.0, X.cube_axes(Lsh), Sn.T @ Rsh[0])] + \
+                             [(float(costs[k]), Lco, Sn.T @ V[k][0]) for k in order[:top]]
         return off
 
     def sparse_axis(self) -> bool:
@@ -576,6 +616,39 @@ class NanoBeam:
             u_prev = best[2]
         return False
 
+    def tilt_survey(self, step_deg=5.0, n_dir=6, min_indexed=4):
+        """(consolidation) No lattice here, and one pattern of a few spots does not name the orientation (the
+        indexed fit from it succeeded once in 54 tries). Patterns on a ring of n_dir stage tilts step_deg away
+        (about 4 s each): the first one that shows a lattice (min_indexed spots on it) is kept and True returned;
+        otherwise back to the start and False: another particle is cheaper than a fit without information."""
+        sc = self.sc
+        A = D.stage_to_c(np.eye(2)).T
+        p0 = sc.pos
+        lim = X.TILT_LIMIT
+        t0 = time.time()
+        for k in range(n_dir):
+            th = 2 * math.pi * k / n_dir
+            u = np.array([math.cos(th), math.sin(th)])
+            dab = np.linalg.solve(A, -u * math.radians(step_deg))
+            a, b = p0.a + float(dab[0]), p0.b + float(dab[1])
+            if abs(a) > lim[0] or abs(b) > lim[1]:
+                continue
+            sc.tilt_to(a=a, b=b)
+            self.relocate()
+            self.diffraction_mode()
+            nd = self.nodes()
+            idx = 0 if nd is None else nd.n_spots
+            sc.log("tilt survey", k=k, alpha_deg=round(math.degrees(a), 2), beta_deg=round(math.degrees(b), 2),
+                   indexed=idx)
+            if idx >= min_indexed:
+                sc.log("tilt survey: lattice found", secs=round(time.time() - t0, 1))
+                return True
+        sc.tilt_to(a=p0.a, b=p0.b)
+        self.relocate()
+        self.diffraction_mode()
+        sc.log("tilt survey: no lattice on the ring", secs=round(time.time() - t0, 1))
+        return False
+
     def on_crystal(self, min_spots=3):
         """Is the beam on the crystal whose lattice is followed? (a pattern with spots indexed on that lattice)"""
         if self.ref_basis is None:
@@ -682,6 +755,12 @@ class NanoBeam:
             c_max = 0.15 if last is None else float(np.clip(3 * last, 0.02, 0.15))
             c, score, info = self.measure_c(d_deg, c_max=c_max)
             p = sc.pos
+            sp_n = [int(x) for x in (info.get("spots") or [])]
+            if c is not None and sp_n and (sp_n[0] < 2 or sum(x >= 2 for x in sp_n) < 0.6 * len(sp_n)):
+                # (consolidation) most patterns without the crystal's spots: the beam has left it (the fit of the
+                # transmitted beam alone still scores well, and a run "converged" 3 mrad off on such patterns)
+                sc.log("zone axis: crystal not in most patterns", it=it, spots=sp_n)
+                score = 0.0
             if c is None or score < min_score:
                 sc.log("zone axis: weak fit", it=it, score=round(score, 3), **{k: v for k, v in info.items() if k != "per"})
                 sp = info.get("spots") or []
@@ -840,7 +919,7 @@ class NanoBeam:
         self.ref_basis, self.status = None, "none"
         ok2 = self.zone_axis(prior_zero=False, far_ok=False)
         poor2 = ok2 and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis()
-                         or self.composite_off_axis())
+                         or self.composite_off_axis() or self.core_off_axis())
         if ok2 and not poor2:
             sc.log("index rescue: done", zone=zone, best_mis_mrad=round(self.best_mis * 1e3, 2))
             return True, False
@@ -875,6 +954,45 @@ class NanoBeam:
         A = D.stage_to_c(np.eye(2)).T
         t_start = time.time()
         try:
+            if not self.core_hyps and self.core is not None and why == "sparse":
+                self.core_off_axis()                         # a high-index shell axis: its core axes, not its own
+            hyps, self.core_hyps = self.core_hyps, None
+            if hyps:
+                # (consolidation) a shell axis: to the nearest core axis of the best core orientations
+                for cost, L, Rs in hyps:
+                    if time.time() - t_start > self.rescue_s:
+                        break
+                    tg = X.targets([(cost, L, Rs)], (sc.pos.a, sc.pos.b), max_dev_rad=math.radians(max_dev_deg))
+                    if not tg:
+                        continue
+                    a, b, zone = tg[0][:3]
+                    sc.log("index rescue: to the core axis", zone=zone, cost=round(cost, 3),
+                           alpha_deg=round(math.degrees(a), 2), beta_deg=round(math.degrees(b), 2),
+                           move_deg=round(math.degrees(tg[0][4]), 2))
+                    if self._try_target(L, Rs, a, b, zone, t_start + self.rescue_s)[0]:
+                        return True, False
+                    sc.tilt_to(a=before["a"], b=before["b"])
+                    self.relocate()
+                    self.diffraction_mode()
+                raise NanoBeamError("no core axis confirmed")
+            if why == "far" and self.recentre is not None:      # (not on a needle: no image re-centring there)
+                # (consolidation) the tilt survey instead of a fit from one sparse pattern
+                if self.tilt_survey():
+                    self.ref_basis, self.status = None, "none"
+                    ok2 = self.zone_axis(prior_zero=False, far_ok=False)
+                    poor2 = ok2 and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3)
+                                     or self.sparse_axis() or self.core_off_axis())
+                    if ok2 and not poor2:
+                        sc.log("index rescue: done by the tilt survey", best_mis_mrad=round(self.best_mis * 1e3, 2))
+                        return True, False
+                    if ok2:
+                        return ok2, poor2                    # a lattice at least: the caller decides
+                if not self.last_attempt:
+                    raise NanoBeamError("no lattice within the tilt survey")
+            if why == "poor" and not self.last_attempt:
+                # (consolidation) a fit after a lock that ended off-axis worked 2 times in 18 (47-245 s each):
+                # another particle is the better bet; on the last attempt the fit is still tried
+                raise NanoBeamError("poor lock: another particle")
             z = self.indexed_zone() if why == "sparse" else None
             if z is not None:
                 # at a high-index axis the locked lattice fixes the orientation exactly (up to the 180 deg turn
@@ -975,7 +1093,7 @@ class NanoBeam:
             # a tilt whose last good measurement is still several mrad off is not an aligned crystal (lost on the
             # way, or two crystals): the caller takes another particle while it has attempts left
             poor = ok and ((self.best_mis is not None and self.best_mis > self.ok_mrad * 1e-3) or self.sparse_axis()
-                           or self.composite_off_axis())
+                           or self.composite_off_axis() or self.core_off_axis())
             if not ok or poor:
                 ok, poor = self.rescue(ok, poor)
             if ok and not (poor and not self.last_attempt):

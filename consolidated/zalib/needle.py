@@ -15,6 +15,8 @@ specimen; this module is its fallback.
 from __future__ import annotations
 
 import math
+import os
+import time
 
 import numpy as np
 from scipy import ndimage as ndi
@@ -77,7 +79,7 @@ def pick_needle(needles: list[dict], n: int, like: dict | None = None) -> dict |
 
 
 def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0, max_iter=4, size=1024,
-                  exposure=0.5) -> dict | None:
+                  exposure=0.5, confirm=False) -> dict | None:
     """Bring a needle's midpoint to the centre of the field with the stage (23 kx; the stage moves 0.5-1.0 of what
     it is asked, so it is looked at again until the midpoint is within tol_nm). Returns the needle with its
     direction in specimen coordinates ('dir', unit vector) and what is left of the offset ('off_nm'), or None."""
@@ -86,6 +88,9 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
     df0 = sc.defocus
     sc.defocus = df0 + S.particle_defocus(NEEDLE_MAG)
     best = None
+    prev_ok = False
+    if like is None:
+        sc.needle_ref = None                     # a new needle: the frame of the last one is no reference
     try:
         for it in range(max_iter):
             f = sc.acquire(size, exposure)
@@ -93,6 +98,10 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
             px_nm = f.px * 1e9
             nd = find_needles(f.data, px_nm)
             o = pick_needle(nd, n, like)
+            if o is None and like is not None and os.environ.get("ZA_DEBUG_DIR"):     # dev: keep the frame
+                np.savez_compressed("%s/needle_lost_%d.npz" % (os.environ["ZA_DEBUG_DIR"], sc.n_frames),
+                                    img=f.data.astype(np.float32), px=f.px, ref=getattr(sc, "needle_ref", None),
+                                    L=like["L_nm"], u=like["u"])
             if o is None and like is not None:
                 # the chosen needle not recognised (after the zone-axis tilts it can look shorter, or broken up by
                 # diffraction contrast): a piece along the same direction near the centre. Another needle (other
@@ -102,6 +111,17 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
                      and math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2) * px_nm < 0.6 * like["L_nm"]]
                 o = min(c, key=lambda x: math.hypot(x["mid"][0] - n / 2, x["mid"][1] - n / 2)) if c else None
                 if o is None:
+                    # (consolidation) the whole field against the frame kept when the needle was centred (holes and
+                    # other needles move with it): move by how far the picture moved, then look again
+                    ref = getattr(sc, "needle_ref", None)
+                    if ref is not None and ref.shape == f.data.shape and it < max_iter - 1:
+                        from .imaging import shift as _shift
+                        dd, q = _shift(ref, f.data)
+                        if q >= 6 and np.hypot(*dd) * px_nm > tol_nm:
+                            sc.log("needle: not recognised; moved by the picture shift", look=it,
+                                   shift_nm=np.round(np.array(dd) * px_nm, 1), q=round(float(q), 1))
+                            S.center_blob(sc, M, _Pt(n / 2 + dd[0], n / 2 + dd[1]), n, f.px)
+                            continue
                     sc.log("needle: the chosen one not recognised; left where it was centred", look=it,
                            objects=len(nd))
                     return best
@@ -126,7 +146,15 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
                    dir_xy=np.round(o["dir"], 3))
             best, like = o, o
             if o["off_nm"] <= tol_nm:
-                break
+                sc.needle_ref = np.asarray(f.data, dtype=np.float32)   # (consolidation) for re-finding it later
+                if not confirm or (it > 0 and prev_ok):
+                    break
+                # (consolidation) the final centring: a second look after a pause (the stage may still be
+                # settling from the last move: once a needle ended 50 nm off after a 5 nm look)
+                prev_ok = True
+                time.sleep(1.5)
+                continue
+            prev_ok = False
             S.center_blob(sc, M, _Pt(*o["mid"]), n, f.px)
     finally:
         sc.defocus = df0
