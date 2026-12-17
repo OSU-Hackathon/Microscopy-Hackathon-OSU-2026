@@ -1,0 +1,75 @@
+C:\Users\wayla\AppData\Local\Temp\claude\s\003527507100\scratchpad\upstream\mlm3\zone_axis.py:100: DeprecationWarning: The function 'unblank' is deprecated and will be removed in version 1.21
+  m.optics.unblank()
+[   1.0s] safe start intensity=0.75 spot=1
+[   1.4s] C2 aperture selected um=70 before_um=150
+[   2.5s] gun tilt tilt=(-0.3059, -0.3043) current_nA=(0.1254, 4.73) gain=37.71 secs=1.12
+[  60.7s] C2 aperture walk_nm_per_unit=(5975, 100) target=no walk crossover_xy=(0.4921, 0.5019) radius_nm_per_unit=(1.432e+04, 1.312e+04) bs_scale=1.053 moved_um=(-8.966, -13.72) iters=1 secs=58.1 current_readings=1104 flucam_frames=1
+[  65.9s] gun shift shift=(-0.1977, 0.0367) spot_move_nm=(891.9, 0.5) spots=(1, 9) iters=1 secs=5.23 current_readings=90
+[ 183.0s] condenser stigmator stig=(-0.3487, -0.059) focus_separation=(0.04608, 0.00011, 4e-05) crossover=0.4899 radius_nm_per_unit=12502 fine_steps=3 secs=117.1 current_readings=2288 flucam_frames=1
+[ 186.8s] objective aperture name=10 pos_um=(-11.74, 24.41) width_um=20 secs=3.75 current_readings=60
+[ 186.8s] column aligned ok=True secs=185.8 current_readings=3564 flucam_frames=2
+[ 187.2s] state reference current_pA=242.5 mag=4.6e+04 spot=1 intensity=0.75 c2=70
+[ 196.2s] stage calibration mag=8300 px_nm=13.96 x_moves_px=(-31.91, -3.536) y_moves_px=(3.996, -35.83) q=(210.4, 232.7) scale=0.886 obj_df_um=-28
+[ 203.4s] walk mag=9500 d_alpha=1.37 walk_nm=(-152, 1357) z_um=-57.3 q=155.9 obj_df_um=-28
+[ 210.1s] walk mag=9500 d_alpha=2.38 walk_nm=(-11.63, 99.83) z_um=-2.417 q=202.4 obj_df_um=-28
+[ 217.3s] stage calibration mag=2.15e+04 px_nm=5.462 x_moves_px=(-31.08, -3.378) y_moves_px=(4.093, -36.85) q=(202.9, 220.2) scale=0.8866 obj_df_um=-28
+[ 222.7s] walk mag=23000 d_alpha=3 walk_nm=(0.1232, 0.9051) z_um=-0.01693 q=223.5 obj_df_um=28
+[ 222.9s] eucentric height stage_z_um=29.17 last_estimate_um=-0.01693
+[ 261.2s] beam refreshed crossover=0.4786 radius_nm_per_unit=12550 moved_nm=881 secs=38.2
+[ 345.7s] pivot points move_nm_per_mrad_x=(226.9, 0.02) move_nm_per_mrad_y=(158, 0.04) secs=84.4 current_readings=1640
+[ 345.8s] PAIRED original secs=84.4 current_readings=1640 full_sweeps=5 error=None move_nm_per_mrad={'x': [226.89, 0.02], 'y': [157.97, 0.04]}
+[ 345.9s] PAIRED restored pivots=([-0.9512, 0.5806], [-0.0335, 1.3016]) now=([-0.9512, 0.5806], [-0.0335, 1.3016])
+[ 359.0s] pivot points move_nm_per_mrad_x=(226.9, 0) move_nm_per_mrad_y=(158, 0) secs=13.13 current_readings=220 full_sweeps=0 variant=predicted
+[ 359.2s] column aligned (after height) ok=True secs=136.2
+[ 359.8s] state check stage=particle search C2=70 current_ratio=0.93 secs=0.64
+[ 366.2s] stage calibration mag=4.6e+04 px_nm=2.523 x_moves_px=(-37.63, -4.113) y_moves_px=(4.261, -38.98) q=(206.1, 222.4) scale=1.003 obj_df_um=14
+[ 369.3s] search tile mag=46000 tile=(0, 0) blobs=36 pick=(514, 425, 22.6, 16.9)
+[ 377.5s] stage calibration mag=9.4e+04 px_nm=1.25 x_moves_px=(-41.73, -4.323) y_moves_px=(2.876, -27.29) q=(198.1, 203.4) scale=0.8836 obj_df_um=6.851
+[ 378.8s] recenter mag=94000 off_px=(12.9, 56.6) size_nm=22.6 off_field=0.113
+[ 382.7s] image shift response gain=0.209 q=(111.4, 124.1) ok=True
+[ 384.4s] recenter mag=200000 off_px=(-6.3, 12) size_nm=18.3 off_field=0.026
+[ 386.3s] recenter mag=200000 off_px=(9, 14.8) size_nm=18.8 off_field=0.034
+[ 388.0s] recenter mag=200000 off_px=(0.1, -0.2) size_nm=18.4 off_field=0
+[ 395.0s] fine height mag=330000 z_nm=-4.7 estimates_nm=(-4.5, -4.9) walk_nm=(0.1373, 0.8352) off_axis_nm=0.22 q=32.9 applied=True
+[ 395.8s] state check stage=zone axis C2=70 secs=0.51
+[ 436.7s] nano-beam intensity=0.4796 radius_nm=11.9 radius_xy_nm=(11.3, 12.4) secs=40.7 current_readings=300 flucam_frames=1
+[ 438.7s] recenter mag=200000 off_px=(19, 2.2) size_nm=17.8 off_field=0.037
+[ 439.1s] relocated particle_centred=True aimed_nm=(11.6, 0.1)
+[ 439.5s] diffraction cl_mm=380 field_mrad=52.6 wide=True spot=9 current_nA=0.0405 rate=27595 exposure=0.145 frames=4
+[ 439.7s] first pattern full_well_fraction=0.36 rate=24880 exposure=0.145
+[ 440.2s] transmitted beam row_col=(333.6, 645.8) radius_px=13.4 beside_nm=69 spots_there=0
+[ 442.1s] recenter mag=200000 off_px=(20.2, 4.5) size_nm=18.8 off_field=0.04
+[ 442.5s] relocated particle_centred=True aimed_nm=(12.5, 1.5)
+[ 443.1s] lattice locked spots=6 off_lattice=0 basis_mrad=([ 7.09 -6.05], [12.08 14.25])
+[ 448.8s] beam on the crystal moved_nm=(2.9, -1.9) crystal_from_blob_nm=(2.9, -1.9)
+[ 449.2s] beam tilt: skipped (no clean lattice) spots=6 tau_mrad=(-8.009, -5.313)
+[ 449.2s] zone axis it=0 d_deg=1.5 c_mrad=(-132.1, 82.13) mis_mrad=155.6 score=0.934 alpha_deg=0 beta_deg=-0.027 T_nm=10 tau_mrad=(-8.009, -5.33) spots=(6, 6, 5, 5, 5)
+[ 461.6s] crystal's lattice not found around the beam searched_nm=48
+[ 463.5s] recenter mag=200000 off_px=(25.2, 5.2) size_nm=24.5 off_field=0.05
+[ 463.9s] relocated particle_centred=True aimed_nm=(15.6, 1.6)
+[ 467.6s] zone axis it=1 d_deg=1.5 c_mrad=(86.72, -58.44) mis_mrad=104.6 score=0.973 alpha_deg=4.223 beta_deg=6.768 T_nm=40 tau_mrad=(-8.009, -5.313) spots=(2, 2, 2, 4, 5)
+[ 471.9s] zone axis it=2 d_deg=1.5 c_mrad=(-56.22, 15.98) mis_mrad=58.45 score=0.932 alpha_deg=0.802 beta_deg=1.758 T_nm=40 tau_mrad=(-8.003, -5.319) spots=(4, 3, 4, 0, 4)
+[ 476.3s] zone axis it=3 d_deg=1.5 c_mrad=(37.38, -21.98) mis_mrad=43.36 score=0.872 alpha_deg=1.717 beta_deg=4.979 T_nm=40 tau_mrad=(-8.009, -5.365) spots=(3, 4, 4, 3, 6)
+[ 480.6s] zone axis it=4 d_deg=1.5 c_mrad=(-2.789, 19.82) mis_mrad=20.02 score=0.774 alpha_deg=0.391 beta_deg=2.811 T_nm=40 tau_mrad=(-1.973, 1.809) spots=(4, 5, 4, 4, 5)
+[ 484.7s] zone axis it=5 d_deg=0.8 c_mrad=(-3.61, -8.986) mis_mrad=9.68 score=0.841 alpha_deg=1.495 beta_deg=2.971 T_nm=40 tau_mrad=(-8.024, -5.314) spots=(5, 5, 3, 3, 4)
+[ 489.2s] zone axis it=6 d_deg=0.8 c_mrad=(-3.539, 4.602) mis_mrad=5.8 score=0.855 alpha_deg=0.948 beta_deg=3.177 T_nm=75 tau_mrad=(-8.034, -5.314) spots=(5, 3, 3, 5, 4)
+[ 495.7s] zone axis it=7 d_deg=(0.4, 0.8) c_mrad=(3.186, -2.341) mis_mrad=3.95 score=0.736 alpha_deg=1.211 beta_deg=3.38 T_nm=55 tau_mrad=(-8.023, -5.313) spots=(6, 6, 5, 4, 6, 5, 3, 4, 5)
+[ 502.2s] zone axis: weak fit it=8 score=0.698 T_nm=75 tau_mrad=(-8.019, -5.313) spots=(5, 5, 3, 5, 6, 0, 2, 4, 3)
+[ 504.3s] recenter: nothing near the centre mag=200000
+[ 504.7s] relocated particle_centred=False aimed_nm=None
+[ 510.9s] zone axis it=9 d_deg=(0.4, 0.8) c_mrad=(-0.5553, 3.538) mis_mrad=3.58 score=0.72 alpha_deg=1.021 beta_deg=3.161 T_nm=20 tau_mrad=(-8.009, -5.313) spots=(2, 4, 3, 3, 3, 4, 2, 2, 2)
+[ 517.4s] zone axis done best_mis_mrad=3.95 alpha_deg=1.151 beta_deg=3.195
+[ 517.9s] beam tilt: skipped (no clean lattice) spots=0 tau_mrad=(-1.982, 1.78)
+[ 522.4s] crystal found again by its lattice moved_nm=(16, 0)
+[ 527.0s] beam on the crystal moved_nm=(10.5, -0.3) crystal_from_blob_nm=(29.4, -2.2)
+[ 529.5s] beam on the crystal moved_nm=(0.6, -0.1) crystal_from_blob_nm=(30.1, -2.3)
+[ 529.5s] crystal from the view centre specimen_xy_nm=(30.1, -2.3)
+[ 530.2s] nano-beam done patterns=133 status=ok
+[ 531.0s] image shift: crystal to the centre offset_nm=(0.8581, 30.13) image_shift_nm=(-120.7, -76.37)
+[ 532.3s] centre check offset_nm=101.9 limit_nm=11.3
+[ 540.4s] image-shift centring start_nm=(-7.094, -1.654) end_nm=(-3.365, -3.233) target_nm=(0, 0) image_shift_nm=(-15.82, 9.289) gain=0.215
+[ 541.0s] state check stage=HRTEM C2=70 secs=0.51
+[ 545.1s] hrtem mag=3.4e+05 defocus_nm=-60.71 px_nm=0.1694 secs=3.846 path=MgO_cubes_on_lacey_final_a1.15_b3.20_1797522029.npy
+{"sample": "MgO_cubes_on_lacey", "found": true, "centre_offset_fraction": 0.00869939850290751, "misorientation_mrad": 2.321228227991654, "zone_axis": [0, 0, -1], "alpha_deg": 1.1506917880702165, "beta_deg": 3.195303779543051, "n_images": 1, "defocus_error_nm": -2.4, "focus": 0.976, "overexposed_frames": 0, "damage_risk_frames": 0, "camera": 1.0, "seconds": 545.1, "score": 0.5750122678827937, "eucentric_error_start_um": -59.73582693103117, "error": null, "eucentric_error_end_um": 0.0005776704992648263}
+
+score 0.0719
