@@ -69,17 +69,24 @@ def is_needle(o: dict, min_len_nm=300.0, w_nm=(8.0, 80.0), min_contrast=6.0) -> 
             and o["dev_nm"] < 0.5 * o["W_nm"] and o["contrast"] >= min_contrast)
 
 
-def pick_needle(needles: list[dict], n: int, like: dict | None = None) -> dict | None:
+def _same(o: dict, t: dict) -> bool:
+    """o is probably needle t seen again (same direction and length)."""
+    return abs(math.log(o["L_nm"] / t["L_nm"])) < 0.1 and abs(float(o["u"] @ t["u"])) > 0.995
+
+
+def pick_needle(needles: list[dict], n: int, like: dict | None = None, avoid=()) -> dict | None:
     """The whole needle (both ends in the frame) nearest the centre; with like, only one of about the same length
-    and direction (the needle already chosen, seen again)."""
+    and direction (the needle already chosen, seen again); without, none of the needles in avoid (tried before)."""
     c = [o for o in needles if is_needle(o) and not o["edge"]]
+    if like is None and avoid:
+        c = [o for o in c if not any(_same(o, t) for t in avoid)]
     if like is not None:
         c = [o for o in c if abs(math.log(o["L_nm"] / like["L_nm"])) < 0.2 and abs(float(o["u"] @ like["u"])) > 0.985]
     return min(c, key=lambda o: math.hypot(o["mid"][0] - n / 2, o["mid"][1] - n / 2)) if c else None
 
 
 def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0, max_iter=4, size=1024,
-                  exposure=0.5, confirm=False) -> dict | None:
+                  exposure=0.5, confirm=False, avoid=()) -> dict | None:
     """Bring a needle's midpoint to the centre of the field with the stage (23 kx; the stage moves 0.5-1.0 of what
     it is asked, so it is looked at again until the midpoint is within tol_nm). Returns the needle with its
     direction in specimen coordinates ('dir', unit vector) and what is left of the offset ('off_nm'), or None."""
@@ -97,7 +104,7 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
             n = f.data.shape[0]
             px_nm = f.px * 1e9
             nd = find_needles(f.data, px_nm)
-            o = pick_needle(nd, n, like)
+            o = pick_needle(nd, n, like, avoid)
             if o is None and like is not None and os.environ.get("ZA_DEBUG_DIR"):     # dev: keep the frame
                 np.savez_compressed("%s/needle_lost_%d.npz" % (os.environ["ZA_DEBUG_DIR"], sc.n_frames),
                                     img=f.data.astype(np.float32), px=f.px, ref=getattr(sc, "needle_ref", None),
@@ -129,7 +136,7 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
                        length_nm=round(o["L_nm"]))
             if o is None and like is None and it == 0:
                 # none whole: go to the longest piece first, the next look has all of it
-                c = [x for x in nd if is_needle(x, min_len_nm=200.0)]
+                c = [x for x in nd if is_needle(x, min_len_nm=200.0) and not any(_same(x, t) for t in avoid)]
                 o = max(c, key=lambda x: x["L_nm"]) if c else None
                 if o is not None:
                     S.center_blob(sc, M, _Pt(*o["mid"]), n, f.px)

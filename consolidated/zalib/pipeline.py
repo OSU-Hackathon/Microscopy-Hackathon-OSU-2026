@@ -103,8 +103,10 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
         # midpoint is centred, the zone axis found by rotating about its long axis, the midpoint centred again (to a
         # few nm at 23 kx), and the picture taken as for any particle
         from . import needle as N
+        tried = []                                           # (consolidation) needles given up: not picked again
         for attempt in range(N_NEEDLES):
-            needle = stage("3n_centre_needle" + ("" if attempt == 0 else "_%d" % attempt), N.centre_needle, sc, cal)
+            needle = stage("3n_centre_needle" + ("" if attempt == 0 else "_%d" % attempt), N.centre_needle, sc, cal,
+                           avoid=tried)
             if needle is None:
                 break
             # fine height where the whole needle is in the field (a band across a 330 kx frame has no position
@@ -118,6 +120,7 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
             if nb.status == "ok" or attempt == N_NEEDLES - 1:
                 break
             sc.log("needle given up", reason=nb.status, attempt=attempt)
+            tried.append(needle)
             sc.set_mag(N.NEEDLE_MAG)
             f = sc.acquire(256, 0.05)
             sc.move_xy_rel(0.7 * 256 * f.px, 0.0)
