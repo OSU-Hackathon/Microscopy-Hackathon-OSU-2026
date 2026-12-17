@@ -105,6 +105,13 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
             px_nm = f.px * 1e9
             nd = find_needles(f.data, px_nm)
             o = pick_needle(nd, n, like, avoid)
+            if o is not None and like is not None and math.hypot(o["mid"][0] - n / 2, o["mid"][1] - n / 2) * px_nm \
+                    > max(400.0, 0.6 * like["L_nm"]):
+                # (consolidation) the chosen needle was near the centre; one like it far off is a neighbour (a run
+                # centred a parallel needle 1.3 um away after the zone-axis tilts and imaged the wrong one)
+                sc.log("needle: a needle like the chosen one, but far off; not taken", look=it,
+                       off_nm=round(math.hypot(o["mid"][0] - n / 2, o["mid"][1] - n / 2) * px_nm))
+                o = None
             if o is None and like is not None and os.environ.get("ZA_DEBUG_DIR"):     # dev: keep the frame
                 np.savez_compressed("%s/needle_lost_%d.npz" % (os.environ["ZA_DEBUG_DIR"], sc.n_frames),
                                     img=f.data.astype(np.float32), px=f.px, ref=getattr(sc, "needle_ref", None),
