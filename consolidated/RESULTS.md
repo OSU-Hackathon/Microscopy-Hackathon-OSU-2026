@@ -218,3 +218,24 @@ which otherwise scores 0). Re-test seeds 11/27/31: 3/3 (0.850, 0.871, 0.809; fou
 weak (one lattice model for a two-phase core-shell pattern), the tilt survey finds no richer lattice, and four
 particles are used up. Needs a core-shell aware fit, not a threshold change.
 
+## 10. Repeats and unseen seeds (commits 612772d, e1a7436)
+
+- **Ag, 49 wide tiles**, seeds 42/77/11/27/31: **5/5**, mean 0.817 (sweep 6: 2/5).
+- **Unseen seeds 5 and 123** (never used for tuning):
+
+| Sample | 5 | 123 |
+|---|---|---|
+| Au_on_holey_carbon | 0.779 | 0.907 |
+| MgO_cubes_on_lacey | 0.848 | 0.803 |
+| MgO_small_cubes | 0.831 | 0.792 |
+| needles_on_holey | 0 (wrong needle imaged; fixed in e1a7436, re-run 0.18 mrad) | 0.744 |
+| Ag_nanoprisms | 0.779 | 0.776 |
+| MgO_Au_ZnO_powder | 0.788 | 0.738 |
+| FeOx_core_shell | 0 (388 mrad) | 0 (75 mrad) |
+
+  12/14 scored; misorientation 0.2-1.6 mrad on the scored runs.
+- **Needle re-identification (e1a7436)**: at the zone-axis tilt the aligned needle was not recognised and a parallel
+  needle 1.3 um away was centred and imaged. A needle like the chosen one is taken only within max(400 nm, 0.6 x
+  its length) of the centre; otherwise the picture-shift fallback re-finds it (seen working on seeds 11 and 31).
+  Needles seeds 5/31/11: 3/3.
+
