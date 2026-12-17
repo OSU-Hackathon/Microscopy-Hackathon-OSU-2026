@@ -330,6 +330,9 @@ def zone_cs(L, R):
 J_MODEL = np.array([[0.0, 1.0], [-1.0, 0.0]])    # mrad of c per mrad of (alpha, beta): alpha about x, beta about y
 MIRROR_Z = np.diag([-1.0, -1.0, 1.0])             # 180 deg about the beam
 TILT_LIMIT = (math.radians(35.0), math.radians(25.0))
+# (consolidation) the goniometer's own range is alpha +-70, beta +-30 deg (challenge README; the score counts any
+# zone reachable there). Used only for the core-shell cube axes (index.CORE_SHELL), with a margin
+WIDE_TILT_LIMIT = (math.radians(65.0), math.radians(28.0))
 
 def tilt_for_zone(L, Rs, t, iters=30):
     """Stage tilts that put the zone axis nearest the beam at tilts t (crystal orientation Rs in the specimen frame)
@@ -489,17 +492,60 @@ def fit_views(views, lattices, lam_nm, t0_nm, log=None, carry=()):
     return out
 
 
-def targets(hs, tilt_now, max_dev_rad=math.radians(25.0)):
+_WIDE_GRID = {}
+
+
+def _wide_target(Rs, ud, t, lim):
+    """(consolidation) Stage tilt putting direction ud (crystal frame, unit) on the beam anywhere within lim: a 1 deg
+    grid over the whole range (the small-angle Newton below fails beyond ~25 deg), then Newton with a numerical
+    Jacobian. Returns the tilt (closest to t among equal solutions) or None."""
+    key = (round(lim[0], 4), round(lim[1], 4))
+    if key not in _WIDE_GRID:
+        A = np.radians(np.arange(-math.degrees(lim[0]), math.degrees(lim[0]) + 1e-6, 1.0))
+        B = np.radians(np.arange(-math.degrees(lim[1]), math.degrees(lim[1]) + 1e-6, 1.0))
+        T = np.array([(x, y) for x in A for y in B])
+        _WIDE_GRID[key] = (T, np.stack([stage_R(tt) for tt in T]))
+    T, S = _WIDE_GRID[key]
+    v = S @ (Rs @ ud)                                    # beam-frame direction for every grid tilt
+    c = v[:, 2]
+    if c.max() < math.cos(math.radians(1.5)):
+        return None
+    good = np.where(c >= math.cos(math.radians(1.5)))[0]
+    tt = T[good[np.argmin(np.hypot(*(T[good] - t).T))]].copy()
+    f = lambda x: (lambda u: u[:2] / u[2])(stage_R(x) @ Rs @ ud)
+    for _ in range(20):
+        r = f(tt)
+        if np.hypot(*r) < 1e-6:
+            break
+        h = 1e-5
+        J = np.column_stack([(f(tt + np.array([h, 0.0])) - r) / h, (f(tt + np.array([0.0, h])) - r) / h])
+        tt = tt - np.linalg.solve(J, r)
+    if np.hypot(*f(tt)) > 1e-3 or abs(tt[0]) > lim[0] or abs(tt[1]) > lim[1]:
+        return None
+    return tt
+
+
+def targets(hs, tilt_now, max_dev_rad=math.radians(25.0), limits=None):
     """Stage tilts (a, b) that put a low-index zone axis (|uvw| <= 3) on the beam, for each orientation hypothesis:
     [(a, b, zone, hypothesis index)], nearest first, within the goniometer limits and max_dev of the present tilt."""
     out = []
     t = np.asarray(tilt_now, float)
     for j, (cost, L, Rs) in enumerate(hs):
         uvw, cs = zone_cs(L, stage_R(t) @ Rs)
+        if limits is not None:                             # (consolidation) wide tilts: every axis, not only those
+            uvw, cs = L.uvw, [None] * len(L.uvw)           # within 0.5 rad of the beam
         for u, c in zip(uvw, cs):
             # Newton from here onto that axis (the goniometer model; J_MODEL is the small-angle response)
             k = [list(x) for x in L.uvw.tolist()].index(list(u))
             ud = L.Ud[k] * np.sign((stage_R(t) @ Rs @ L.Ud[k])[2] + 1e-12)
+            if limits is not None:                         # (consolidation) wide tilts: whole-range solve
+                tt = _wide_target(Rs, ud, t, limits)
+                if tt is None:
+                    continue
+                if np.hypot(*(tt - t)) > max_dev_rad:
+                    continue
+                out.append((float(tt[0]), float(tt[1]), list(map(int, u)), j, float(np.hypot(*(tt - t)))))
+                continue
             tt = t.copy()
             for _ in range(30):
                 ub = stage_R(tt) @ Rs @ ud
@@ -507,7 +553,8 @@ def targets(hs, tilt_now, max_dev_rad=math.radians(25.0)):
                 if np.hypot(*cc) < 0.01:
                     break
                 tt = tt - np.linalg.solve(J_MODEL, cc) * 1e-3
-            if abs(tt[0]) > TILT_LIMIT[0] or abs(tt[1]) > TILT_LIMIT[1] or np.hypot(*(tt - t)) > max_dev_rad:
+            lim = TILT_LIMIT if limits is None else limits
+            if abs(tt[0]) > lim[0] or abs(tt[1]) > lim[1] or np.hypot(*(tt - t)) > max_dev_rad:
                 continue
             out.append((float(tt[0]), float(tt[1]), list(map(int, u)), j, float(np.hypot(*(tt - t)))))
     out.sort(key=lambda o: (o[3], o[4]))

@@ -343,9 +343,10 @@ class NanoBeam:
         sc.log("core check", shell_zone=zs[0], variants=len(V), costs=[round(float(costs[k]), 3) for k in order[:4]],
                core_zone=best[2], core_mis_mrad=round(best[1], 1), off_axis=off)
         if off:
-            # first a cube axis of the shell if one is within reach (certain), then the best core variants
-            self.core_hyps = [(0.0, X.cube_axes(Lsh), Sn.T @ Rsh[0])] + \
-                             [(float(costs[k]), Lco, Sn.T @ V[k][0]) for k in order[:top]]
+            # (consolidation, wide tilt) only a cube axis of the shell: it is a core axis whatever the variant, while
+            # the variants' costs hardly differ (0 of 12 runs scored by them). Within the goniometer's own range
+            # (index.WIDE_TILT_LIMIT) every crystal has one: none is more than 54.7 deg from the beam
+            self.core_hyps = [(0.0, X.cube_axes(Lsh), Sn.T @ Rsh[0])]
         return off
 
     def sparse_axis(self) -> bool:
@@ -971,8 +972,10 @@ class NanoBeam:
                 for cost, L, Rs in hyps:
                     if time.time() - t_start > self.rescue_s:
                         break
-                    tg = X.targets([(cost, L, Rs)], (sc.pos.a, sc.pos.b), max_dev_rad=math.radians(max_dev_deg))
+                    tg = X.targets([(cost, L, Rs)], (sc.pos.a, sc.pos.b), max_dev_rad=math.radians(58.0),
+                                   limits=X.WIDE_TILT_LIMIT)
                     if not tg:
+                        sc.log("index rescue: no cube axis within the goniometer range")
                         continue
                     a, b, zone = tg[0][:3]
                     sc.log("index rescue: to the core axis", zone=zone, cost=round(cost, 3),
