@@ -86,4 +86,72 @@ Failure modes, and whether the workflow or the specimen was at fault:
 Also: the objective-aperture centring is skipped with a ZeroDivisionError on some seeds (FeOx 11, 31, 42; needles 27);
 the run goes on without it (FeOx 31 scored). Its location is now logged.
 
-Second sweep (same five seeds, code of this section): to come.
+Second sweep: section 5.
+
+## 5. Second sweep (seeds 11, 27, 31, 42, 77; commit e76dac2)
+
+Samples 0-3 on the app twin (7524), 4-7 on the headless twin (7525), run in parallel.
+
+| Sample | 11 | 27 | 31 | 42 | 77 | Mean | Scored | Mean time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 0.780 | 0.634 | 0.856 | 0.796 | 0.777 | 0.769 | 5/5 | 213 |
+| MgO_cubes_on_lacey | 0.879 | 0.871 | 0.640 | 0.820 | 0.843 | 0.811 | 5/5 | 156 |
+| MgO_small_cubes | 0.878 | 0 (not found) | 0.808 | 0.796 | 0.813 | 0.659 | 4/5 | 162 |
+| FeOx_core_shell | 0 (349 mrad) | 0 (46 mrad) | 0 (72 mrad) | 0 (112 mrad) | 0 (122 mrad) | 0.000 | 0/5 | 419 |
+| nanotubes_on_lacey | 0 (not found) | 0 (not found) | 0 (not found) | 0 (not found) | 0 (not found) | 0.000 | 0/5 | 257 |
+| needles_on_holey | 0.737 | 0.761 | 0 (81 mrad) | 0 (not found) | 0 (not found) | 0.300 | 2/5 | 295 |
+| Ag_nanoprisms | 0.812 | 0.788 | 0 (not found) | 0.806 | 0.887 | 0.659 | 4/5 | 257 |
+| MgO_Au_ZnO_powder | 0.786 | 0.836 | 0.856 | 0.799 | 0.860 | 0.827 | 5/5 | 197 |
+
+All runs: mean 0.503 over 40
+
+Compared with the first sweep (section 3): Au 4/5 -> 5/5, MgO on lacey 3/5 -> 5/5, needles 0/5 -> 2/5, Ag 1/5 -> 4/5.
+FeOx 1/5 -> 0/5 and nanotubes 0/5.
+
+## 6. Fixes after the second sweep (commits fde6ce8 .. e67b8b7)
+
+Each from a failure in the sweep logs, most checked against the twin's ground truth (dev scripts only).
+
+| Problem (run) | Cause | Fix |
+|---|---|---|
+| FeOx 0/5 (all) | the strong FeO shell pattern was locked; the score counts the hematite core | shell and core share one frame in the twin: a locked shell zone leaves 12 core orientations, scored on the pattern; FeO cube axes are hematite axes ([100], [120], [001]) and are accepted or targeted first, then the best variant's nearest hematite axis |
+| fit from one sparse pattern (all logs: 1 success in 54, ~47 s each) | 3-7 spots do not fix an orientation | **tilt survey**: patterns on a 5 deg ring (6 tilts, ~4 s each); a lattice found there is followed, else the next particle at once |
+| fit after a poor lock (2 in 18, 47-245 s) | same | only on the last particle attempt |
+| loop "converged" 2-3 mrad off (MgO small 27, lacey 27/31/42, Au 27) | the beam had left the crystal: the transmitted beam alone fits well | a measurement whose centre pattern or most patterns lack the crystal's spots is rejected (re-find the crystal) |
+| loop stuck on an outlier "best" (needles 31: 4.5 mrad; repeated retreats in 13 runs) | one low reading became the best; new readings at that tilt never replaced it | a new reading at the best tilt replaces it; the step size is reset |
+| final centring chased a neighbour (MgO small 27: off 0.34; small 31 and 11: wrong crystal, 78-81 mrad) | blob detection in dense fields; stage re-centring hopped between particles | best position kept; with a diffraction-located crystal only a blob within 0.6 particle sizes (>= 8 nm) is centred |
+| second particle out of focus (lacey 27: 13 nm, focus 0.87) | fine height only for the first particle | fine height for every particle (also keeps it under the beam in the tilts) |
+| needle lost after the tilts (needles 42/77) | height not refined for later needles; no re-find | fine height per needle; re-find by the picture shift; a confirmation look before the image |
+| objective aperture skipped (ZeroDivisionError) | the twin's screen-current reading fails at times | reading retried (no skip since) |
+| final frame 8-77 s | 2048 px | 1024 px at 330 kx: 0.17 nm pixel (<= 0.2 asked), ~2-10 s |
+
+Not changed: **nanotubes**. The twin's tubes are 2.3-2.6 nm wide (3-4 walls), 0.15 per um2: about one pixel at the
+search magnification and almost no diffraction signal. Out of reach for this pipeline.
+
+## 7. Third and fourth sweeps
+
+Sweep 3 (app twin, Au/MgO/needles) ran while the fixes went in (mixed code): it found the outlier-best, the wrong
+centring and the focus problems above. Sweep 4 started on a33d82d; de80259 (centring radius) and e67b8b7 (fine
+height per particle) went in during it and apply to the runs that started after each commit.
+Nanotubes not run (no change touches them; 0/5 in sweep 2).
+
+| Sample | 11 | 27 | 31 | 42 | 77 | Mean | Scored | Mean time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 0.871 | 0.814 | 0.821 | 0.794 | 0.815 | 0.823 | 5/5 | 144 |
+| MgO_cubes_on_lacey | 0.825 | 0.705 | 0.828 | 0.693 | 0.719 | 0.754 | 5/5 | 160 |
+| MgO_small_cubes | 0 (78 mrad) | 0.820 | 0.877 | 0.871 | 0.832 | 0.680 | 4/5 | 156 |
+| FeOx_core_shell | 0 (212 mrad) | 0 (394 mrad) | 0 (140 mrad) | 0.785 | 0 (32 mrad) | 0.157 | 1/5 | 395 |
+| needles_on_holey | 0.808 | 0.803 | 0.694 | 0.817 | 0 (100 mrad) | 0.624 | 4/5 | 158 |
+| Ag_nanoprisms | 0 (not found) | 0 (not found) | 0 (not found) | 0 (not found) | 0.774 | 0.155 | 1/5 | 238 |
+| MgO_Au_ZnO_powder | 0.806 | 0.854 | 0.851 | 0.866 | 0.859 | 0.847 | 5/5 | 128 |
+
+All runs: mean 0.577 over 35
+
+Au 5/5 (0.823), MgO lacey 5/5, MgO small 4/5 (the failure was the 20 nm centring radius, fixed), needles 4/4, powder
+5/5 (0.847), mean times 128-160 s. Weak: FeOx 1/5 (depends on meeting a particle near a FeO cube axis early) and Ag
+1/5. **Ag**: a ground-truth probe (scripts_dev/probe_ag_detect.py) shows the prisms lie on the lacey carbon strands
+and junctions; the outline detector discards them with the strands and finds only prisms standing clear of the
+carbon. Ag in sweep 2 (4/5) was the same code: success depends on where the stage lands.
+
+Fifth sweep (all on e67b8b7): to come.
+
