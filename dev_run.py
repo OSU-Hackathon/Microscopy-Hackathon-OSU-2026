@@ -1,7 +1,7 @@
 """Development runner: prepare a specimen like the test, run the pipeline with ground-truth checkpoints after every
 stage, then score it with the challenge's own scoring. Ground truth is printed here only; the pipeline never sees it.
 
-    source zone_axis/env.sh && $PY zone_axis/dev_run.py --sample MgO_small_cubes --seed 11
+    MLM3=/path/to/MLM3_Challenges TWIN_PORT=7524 python dev_run.py --sample MgO_small_cubes --seed 11
 """
 import argparse
 import json

@@ -7,18 +7,70 @@ From a misaligned column and a randomly tilted specimen, `run()` aligns the colu
 a crystalline particle and centres it, tilts it onto a low-index zone axis using nano-beam diffraction, and records an
 HRTEM image at Scherzer defocus. It uses no ground truth.
 
-## Running it
+## Quick start for new users
 
-Set up the challenge repo, EDMORE and the AutoScript client as described in the
-[MLM3_Challenges README](https://github.com/christophys/MLM3_Challenges/tree/main/tem_zone_axis). The solution needs only
-`numpy` and the AutoScript client. Then, from the `MLM3_Challenges` folder:
+### 1. Requirements
+- Python 3.10 or newer, with `numpy`.
+- The TEM twin and its AutoScript client. Follow the setup in the
+  [MLM3_Challenges README](https://github.com/christophys/MLM3_Challenges/tree/main/tem_zone_axis):
+  ```sh
+  git clone https://github.com/christophys/MLM3_Challenges && cd MLM3_Challenges
+  git clone https://github.com/ben-mengz/EDMORE ../EDMORE      # or set $EDMORE
+  pip install -r requirements.txt
+  pip install ../EDMORE/vendor/talos-twin/wheels/*.whl         # AutoScript client for the TEM twin
+  playwright install chromium
+  ```
+- A running twin. The Microscopy Hackathon 3 app starts one with AutoScript on port 7524, which is the default.
+  A twin started some other way works too; pass its port with `--port`.
 
+### 2. Get this solution
 ```sh
-python -m mlm3.zone_axis /path/to/this/repo/solution.py --samples Au_on_holey_carbon   # one specimen
-python -m mlm3.zone_axis /path/to/this/repo/solution.py --seed 2026                    # all specimens
+git clone https://github.com/OSU-Hackathon/Microscopy-Hackathon-OSU-2026.git
+```
+Nothing needs installing: `solution.py` adds its own folder to `sys.path`, so `zalib/` is found wherever the repo is
+cloned.
+
+### 3. Run it (from the `MLM3_Challenges` folder)
+```sh
+# one specimen (practice; about 1.5-4.5 min)
+python -m mlm3.zone_axis /path/to/Microscopy-Hackathon-OSU-2026/solution.py --samples MgO_cubes_on_lacey --seed 27
+
+# the full test: all eight specimens, specimen i prepared with seed + i (about 25-35 min)
+python -m mlm3.zone_axis /path/to/Microscopy-Hackathon-OSU-2026/solution.py --seed 2026
 ```
 
-`solution.py` adds its own folder to `sys.path`, so `zalib/` is found wherever the repo is cloned.
+| Option | Meaning |
+|---|---|
+| `--samples NAME ...` | Only these specimens: `Au_on_holey_carbon`, `MgO_cubes_on_lacey`, `MgO_small_cubes`, `FeOx_core_shell`, `nanotubes_on_lacey`, `needles_on_holey`, `Ag_nanoprisms`, `MgO_Au_ZnO_powder`. The others count as 0 in the printed total |
+| `--seed N` | The random misalignment, stage position and tilt (default 2026) |
+| `--port N` | The twin's AutoScript port (default 7524) |
+| `--out DIR` | Where the HRTEM images (`.npy`) and `result.json` are written (default `zone_axis_runs`) |
+| `--beta-z UM` | Give the beta tilt axis its own eucentric height (robustness test; not used in scoring) |
+
+**Warning:** each run loads a new specimen and misaligns the twin's column. Don't run two at once on the same twin.
+
+### 4. Reading the output
+- A time-stamped log line for every stage (`[ 14.2s] column aligned`, `zone axis it=2 ... mis_mrad=0.4`, ...).
+- One JSON line per specimen: `found`, `misorientation_mrad`, `zone_axis`, `focus`, `camera`, `seconds`, `score`.
+- Then the total: the mean over all eight specimens, so a single-specimen practice run prints about score/8.
+
+### 5. Development tools (optional)
+`dev_run.py` prepares one specimen like the test, runs the pipeline, and prints the twin's ground truth after each
+stage (the pipeline itself never sees it). It needs `MLM3_Challenges` on the path:
+```sh
+MLM3=/path/to/MLM3_Challenges TWIN_PORT=7524 python dev_run.py --sample MgO_small_cubes --seed 11 --out runs/dev
+```
+The `scripts_dev/` probes are one-off diagnostics used while developing; [RESULTS.md](RESULTS.md) says what each
+finding led to. Settling times can be changed for a slower real stage with `ZA_SETTLE_XY_S`, `ZA_SETTLE_TILT_S` and
+`ZA_SETTLE_TIMEOUT_S` (seconds), and `ZA_DEBUG_DIR=<folder>` keeps frames from failed centring attempts.
+
+### Troubleshooting
+| Symptom | Cause |
+|---|---|
+| `ModuleNotFoundError: autoscript_tem_microscope_client` | The AutoScript wheel isn't installed in this Python (step 1) |
+| `ModuleNotFoundError: mlm3` | The command wasn't run from the `MLM3_Challenges` folder |
+| Connection refused | No twin on that port: start the app, or pass `--port` |
+| A specimen scores 0 with `found: false` | The search missed or lost the particle (most often Ag prisms; FeOx and nanotubes are still open, see Results) |
 
 ## How it works
 
