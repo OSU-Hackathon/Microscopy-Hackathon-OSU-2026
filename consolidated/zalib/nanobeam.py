@@ -827,7 +827,16 @@ class NanoBeam:
                     break
                 last = mag
                 continue
-            if best is not None and mag > 1.2 * best[0] and mag > 2e-3:
+            if (best is not None and mag > 1.2 * best[0] and mag > 2e-3
+                    and math.degrees(math.hypot(p.a - best[1], p.b - best[2])) < 0.05):
+                # (consolidation) measured again at the best tilt itself and it reads differently: that best was an
+                # outlier (a run went back to a 3.4 mrad "best" five times while every new look there read 9 mrad,
+                # and ended 4.5 mrad off). The new measurement replaces it and is stepped on.
+                sc.log("zone axis: the best tilt measured again; estimate replaced", old_mrad=round(best[0] * 1e3, 2),
+                       new_mrad=round(mag * 1e3, 2))
+                best = (mag, p.a, p.b, c)
+                shrink = 1.0                                 # the halvings were the outlier's doing
+            elif best is not None and mag > 1.2 * best[0] and mag > 2e-3:
                 # the last step made it worse: back to the best tilt, smaller steps from there
                 shrink *= 0.5
                 sc.log("zone axis: step made it worse; back to the best tilt", shrink=shrink)
