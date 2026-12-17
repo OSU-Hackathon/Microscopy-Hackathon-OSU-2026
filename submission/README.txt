@@ -1,7 +1,7 @@
 Autonomous Nanoparticle Search and Zone-Axis Alignment
 =====================================================
 MLM3 Microscopy Hackathon 2026 | Challenge 3.11 (tem_zone_axis)
-The Ohio State University | Josh, Xiangchao, Wayland, and Galileo
+The Ohio State University | Joshua Maile, Xiangchao Ma, Wayland Fung, and Galileo Resca-Candini
 
 Our software aligns the microscope column, locates and centres a crystalline
 nanoparticle, and uses electron diffraction to tilt it onto a low-index zone
@@ -22,24 +22,24 @@ Submission files
 
 Team contributions
 ------------------
-Josh
+Joshua Maile
   Built the core pipeline, including screen-current column alignment,
   eucentric height adjustment, particle search, and zone-axis estimation
   from multiple diffraction patterns. Integrated the team's methods and
   tested the full workflow across specimens and random seeds.
 
-Xiangchao
+Xiangchao Ma
   Developed the fallback method that fits whole diffraction patterns to
   candidate crystal structures and identifies the nearest low-index zone
   axis. Added microscope state checks before each stage and a final check
   that the crystal is centred before image acquisition.
 
-Wayland
+Wayland Fung
   Optimised the pivot-point alignment routine to reduce setup time.
   Explored automated particle recognition using a convolutional neural
   network (CNN) to identify candidate particles in microscope images.
 
-Galileo
+Galileo Resca-Candini
   Built an independent alignment pipeline with a diffraction indexer and
   fast Fourier transform (FFT) analysis. The team used this pipeline to
   compare approaches to estimating crystal orientation.

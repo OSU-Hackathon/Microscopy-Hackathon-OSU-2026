@@ -119,10 +119,10 @@ correction, but that condition is not scored.
 
 ## Team
 
-- **Josh**: the core pipeline (column alignment by screen current, height, search and centring, the nano-beam zone-axis
+- **Joshua Maile**: the core pipeline (column alignment by screen current, height, search and centring, the nano-beam zone-axis
   loop), the consolidation and testing.
-- **Xiangchao**: the indexed whole-pattern orientation fit (`zalib/index.py`), the prior state checks and the final
+- **Xiangchao Ma**: the indexed whole-pattern orientation fit (`zalib/index.py`), the prior state checks and the final
   centre check, ported from his method. His square-net idea for FeOx was also tested.
-- **Wayland**: a CNN approach to particle recognition (MgO) and a faster pivot-point step.
-- **Galileo**: an independent pipeline with a diffraction-pattern indexer and FFT analysis, used in the comparisons
+- **Wayland Fung**: a CNN approach to particle recognition (MgO) and a faster pivot-point step.
+- **Galileo Resca-Candini**: an independent pipeline with a diffraction-pattern indexer and FFT analysis, used in the comparisons
   that shaped this version.
