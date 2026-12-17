@@ -141,8 +141,10 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
                 if not ok:
                     # (consolidation) the diffraction placed the aligned crystal here; a blob farther off is likely a
                     # neighbour (dense fields of small cubes: the stage re-centring hopped between three and centred
-                    # the wrong one, 81 mrad off). Only a blob within ~20 nm (or one particle size) is centred.
-                    r_nm = max(20.0, float(getattr(sc, "particle_size_nm", None) or 12.0))
+                    # the wrong one, 81 mrad off). Only a blob within 0.6 of a particle size (at least 8 nm) is
+                    # centred: the same particle, a few nm better (20 nm took a neighbour 18 nm off, 78 mrad). The
+                    # diffraction place is good to ~10 nm, the score allows ~43 nm.
+                    r_nm = max(8.0, 0.6 * float(getattr(sc, "particle_size_nm", None) or 12.0))
                     stage("6c_centre_near", S.centre_with_image_shift, sc, max_r_frac=r_nm / 174.0)
         if not done:
             # no crystal position from the beam: centre the blob seen in the image instead
