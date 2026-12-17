@@ -676,13 +676,6 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
         b, f = search_particle(sc, cal)
         if b is None:
             return False
-        n0 = f.data.shape[0]
-        off0 = math.hypot(b.row - n0 / 2, b.col - n0 / 2) / n0
-        if off0 * mags[0] / sc.mag > 0.27:
-            # (consolidation) farther off than the first recentre looks (0.3 of its field): centred here first.
-            # Ag seed 42: a prism group picked 209 nm off at 46 kx was "nothing near the centre" at 94 kx every time
-            sc.log("search: centred at the search magnification first", mag=sc.mag, off_field=round(off0, 3))
-            center_blob(sc, cal.get(n0), b, n0, f.px)
         for mg in mags:                                # an intermediate miss is not fatal: the next one looks again
             if mg > look_mag(sc, small=final_mag) and mg != mags[0]:
                 continue                                 # a large particle: not above the magnification it shows at
