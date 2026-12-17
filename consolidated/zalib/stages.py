@@ -315,7 +315,7 @@ def autofocus(sc: Scope, stage_z=True, size=512, exposure=1.0, max_change=20e-6)
 # whose knots are dark 8-14 nm blobs: only the outline shows the plates.
 SEARCH_PROFILES = {
     "Ag_nanoprisms": dict(outline=True, dmin_nm=30.0, dmax_nm=180.0, min_contrast=15.0, no_needles=True,
-                          wide_tiles=25),
+                          wide_tiles=49),     # (consolidation) ~4% of wide tiles hold a visible prism group
     # a needle specimen: its pieces and crossings look like compact particles to the blob search (seed 11 spent
     # 250 s on two of them); the needle search comes first, the compact search only if no needle is found
     "needles_on_holey": dict(needle_first=True),

@@ -194,3 +194,27 @@ Fixes:
    beta tilt walks the picture along stage x with the same sign and size (measured: 60 vs 56 nm for +-5 deg at
    300 nm), so the tilt whose walk is more across the needle is used. Seed 77: height applied with beta, defocus
    error 33 -> 15 nm, 0.728; seed 42 0.821.
+
+## 9. Sixth sweep (commit aa7f41e)
+
+App twin (7524) Au, MgO x2, needles; headless twin (7525) FeOx, Ag, powder.
+
+| Sample | 11 | 27 | 31 | 42 | 77 | Mean | Scored | Mean time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 0.890 | 0.779 | 0.869 | 0.645 | 0.735 | 0.784 | 5/5 | 172 |
+| MgO_cubes_on_lacey | 0.862 | 0.813 | 0.836 | 0.853 | 0.812 | 0.835 | 5/5 | 155 |
+| MgO_small_cubes | 0.874 | 0.736 | 0.802 | 0.670 | 0.851 | 0.787 | 5/5 | 172 |
+| FeOx_core_shell | 0 (361 mrad) | 0 (18 mrad) | 0 (359 mrad) | 0 (195 mrad) | 0 (192 mrad) | 0.000 | 0/5 | 325 |
+| needles_on_holey | 0.803 | 0.730 | 0.703 | 0.728 | 0 (55 mrad) | 0.593 | 4/5 | 222 |
+| Ag_nanoprisms | 0 (not found) | 0 (not found) | 0 (not found) | 0.811 | 0.863 | 0.335 | 2/5 | 215 |
+| MgO_Au_ZnO_powder | 0.850 | 0.815 | 0.867 | 0.867 | 0.856 | 0.851 | 5/5 | 145 |
+
+All runs: mean 0.598 over 35 (sweep 5: 0.507). 29/35 scored. Needles 4/5 (the failure: three needles, all far from
+a zone axis). Ag: the three misses had searched all 25 wide tiles; across ten runs the prism groups the outline
+detector sees were found at tiles 1-21 (~4% of tiles), so the Ag wide search now has 49 tiles (+~110 s on a miss,
+which otherwise scores 0). Re-test seeds 11/27/31: 3/3 (0.850, 0.871, 0.809; found at tiles 1, 4, 6).
+
+**FeOx** (0/5) stays the main open item: the particles lock a sparse (5 spot) lattice, the five-pattern fit stays
+weak (one lattice model for a two-phase core-shell pattern), the tilt survey finds no richer lattice, and four
+particles are used up. Needs a core-shell aware fit, not a threshold change.
+
