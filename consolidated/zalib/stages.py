@@ -602,7 +602,8 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
 
 
 # ---------------------------------------------------------------- 4 fine height on the particle (SOP 17)
-def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9):
+def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9,
+                apply=True):
     """Eucentric height (= focus) on the centred particle at high magnification, where a few nm of height show.
     Frames at alpha - d, + d, - d, + d: the walk between a pair is z x (sin(a + d) - sin(a - d)). The specimen
     settles after stage moves, so each of the two estimates takes the drift out with the frame at the same tilt on
@@ -645,7 +646,8 @@ def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure
            walk_nm=walk * 1e9, off_axis_nm=round(perp * 1e9, 2), q=round(q, 1), applied=ok)
     if not ok:
         return None
-    sc.move_z(sc.pos.z - z)
+    if apply:
+        sc.move_z(sc.pos.z - z)
     return z
 
 

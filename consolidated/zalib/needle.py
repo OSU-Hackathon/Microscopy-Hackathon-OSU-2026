@@ -126,12 +126,17 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
                     from .imaging import shift as _shift
                     dd, q = _shift(ref, f.data)
                     if q >= 6:
-                        if np.hypot(*dd) * px_nm <= tol_nm:
-                            sc.log("needle: not recognised; the picture has not moved", look=it, q=round(float(q), 1))
+                        # where the needle is now: where it was in the reference frame, moved with the picture
+                        rm = getattr(sc, "needle_ref_mid", (n / 2, n / 2))
+                        tgt = (rm[0] + dd[0], rm[1] + dd[1])
+                        if math.hypot(tgt[0] - n / 2, tgt[1] - n / 2) * px_nm <= tol_nm:
+                            sc.log("needle: not recognised; by the picture shift it is centred", look=it,
+                                   q=round(float(q), 1))
                             return best
                         sc.log("needle: not recognised; moved by the picture shift", look=it,
-                               shift_nm=np.round(np.array(dd) * px_nm, 1), q=round(float(q), 1))
-                        S.center_blob(sc, M, _Pt(n / 2 + dd[0], n / 2 + dd[1]), n, f.px)
+                               shift_nm=np.round(np.array(dd) * px_nm, 1),
+                               to_nm=np.round((np.array(tgt) - n / 2) * px_nm, 1), q=round(float(q), 1))
+                        S.center_blob(sc, M, _Pt(*tgt), n, f.px)
                         continue
                 # else a piece along the same direction close to the centre (< 50 nm: a piece's midpoint is not the
                 # needle's, and chasing pieces walked a run off its needle). Otherwise nothing moves (the needle
@@ -166,8 +171,11 @@ def centre_needle(sc: Scope, cal: S.Calib, like: dict | None = None, tol_nm=10.0
                    dir_xy=np.round(o["dir"], 3))
             if not piece:
                 best, like = o, o                # (a piece is not the needle: keep looking for the whole one)
+                # (consolidation) the last frame it was recognised in, and where it was there, for re-finding it
+                # by the picture shift later (kept on every look: a run whose centring ended 16 nm off had none)
+                sc.needle_ref = np.asarray(f.data, dtype=np.float32)
+                sc.needle_ref_mid = (float(o["mid"][0]), float(o["mid"][1]))
             if o["off_nm"] <= tol_nm:
-                sc.needle_ref = np.asarray(f.data, dtype=np.float32)   # (consolidation) for re-finding it later
                 if not confirm or (it > 0 and prev_ok):
                     break
                 # (consolidation) the final centring: a second look after a pause (the stage may still be
@@ -253,7 +261,8 @@ def row_search(nb, needle: dict, span_deg=10.0, step_deg=2.0):
     return best[0]
 
 
-def needle_height(sc: Scope, cal: S.Calib, needle: dict, d_deg=5.0, size=1024, exposure=0.5, z_max=400e-9):
+def needle_height(sc: Scope, cal: S.Calib, needle: dict, d_deg=5.0, size=1024, exposure=0.5, z_max=400e-9,
+                  apply=True):
     """Eucentric height on the centred needle (the fine height of stages.fine_height, for a needle). Frames at
     alpha - d, + d, - d, + d at 23 kx, where the whole needle is seen. A straight line has a sharp position only
     across itself (a twentieth of a pixel), so the walk is read across the needle and divided by the cosine between
@@ -304,5 +313,6 @@ def needle_height(sc: Scope, cal: S.Calib, needle: dict, d_deg=5.0, size=1024, e
            cos=round(k, 2), tilt=ax, applied=ok)
     if not ok:
         return None
-    sc.move_z(sc.pos.z - z)
+    if apply:
+        sc.move_z(sc.pos.z - z)
     return z

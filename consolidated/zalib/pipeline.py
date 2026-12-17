@@ -125,10 +125,14 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
                 break
             if needle is None:
                 break
-            # fine height where the whole needle is in the field (a band across a 330 kx frame has no position
-            # along itself). (consolidation) for every needle tried: another one sits at another height, and the
-            # zone-axis tilts then carry it out of the field
-            stage("4n_needle_height" + ("" if attempt == 0 else "_%d" % attempt), N.needle_height, sc, cal, needle)
+            # height on every needle tried: another one sits at another height, and the zone-axis tilts then carry
+            # it out of the field. The height walk is along one direction (alpha): a band across the 330 kx frame
+            # has a sharp position across itself, and the carbon around it gives the rest
+            # (consolidation) the 330 kx fine height of the compact particles, on the needle's midpoint: on five
+            # needle specimens it read the true height to < 1 nm; the 23 kx walk across the needle
+            # (N.needle_height) was 8-13 nm off either way and left needles 15-19 nm out of focus
+            stage("4n_fine_height" + ("" if attempt == 0 else "_%d" % attempt), S.fine_height, sc, cal)
+            sc.set_mag(N.NEEDLE_MAG)
             nb.last_attempt = attempt == N_NEEDLES - 1       # (consolidation) the fallback fit on the last one only
             res["zone_axis"] = stage("5_6_needle_zone_axis" + ("" if attempt == 0 else "_%d" % attempt),
                                      nb.run_needle, needle)
