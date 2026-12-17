@@ -77,8 +77,10 @@ def run_pipeline(m, sample: str, out_dir: str, log=print, checkpoint=None) -> di
                 sc.log("no particle centred")
                 break
             # 4: fine height on the particle (SOP 17: focus at high magnification): the walk at 23 kx leaves ~20 nm
-            if attempt == 0:
-                stage("4_fine_height", S.fine_height, sc, cal)
+            # (consolidation) for every particle: another one sits at another height (a second particle imaged with
+            # the first one's height was 13 nm out of focus, focus factor 0.87), and the zone-axis tilts move a
+            # particle off its height out from under the 12 nm beam
+            stage("4_fine_height" + ("" if attempt == 0 else "_%d" % attempt), S.fine_height, sc, cal)
             # 5/6: nano-beam diffraction on the particle (rotation centre from the pattern, SOP 14), zone-axis tilt.
             # The beam is aimed at the particle where the camera sees it, so the stage only moves when it is far off.
             nb.last_attempt = attempt == N_PARTICLES - 1
