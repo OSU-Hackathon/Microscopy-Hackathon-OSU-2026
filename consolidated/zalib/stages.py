@@ -198,6 +198,14 @@ class Calib:
             sc.defocus = df0
 
 
+def field_width(sc: Scope) -> float:
+    """(consolidation) Width of the camera field (m) at the current magnification, from a small frame's own size:
+    the twin returns 512 px for a 256 px request, so 256 x pixel size was half the field (search tiles overlapped
+    by ~70% and a "whole field" move was half of one)."""
+    f = sc.acquire(256, 0.05)
+    return float(f.data.shape[0] * f.px)
+
+
 def _step_for(sc: Scope) -> float:
     """A stage step of about 15% of the field (512 px frames)."""
     f = sc.acquire(256, 0.05)
@@ -404,8 +412,8 @@ def _search_at(sc: Scope, cal: Calib, mag, size, exposure, tiles, dmin_nm, want_
     try:
         for k, (i, j) in enumerate(spiral[:tiles]):
             if k:
-                f = sc.acquire(256, 0.05)
-                step = 0.8 * 256 * f.px
+                # (consolidation) 0.9 of the field asked; the stage moves ~0.8 of that: tiles overlap by ~25%
+                step = 0.9 * f.data.shape[0] * f.px      # f: the last search frame (the full field)
                 sc.move_xy(p0.x + i * step, p0.y + j * step)
             f = sc.acquire(size, exposure)
             n = f.data.shape[0]
@@ -589,8 +597,7 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
                 return True
         sc.log("particle lost while centring; searching elsewhere", attempt=k)
         sc.set_mag(46000)
-        f = sc.acquire(256, 0.05)
-        sc.move_xy_rel(1.3 * 256 * f.px, 0.0)            # a whole field away (see the pipeline's particle loop)
+        sc.move_xy_rel(1.3 * field_width(sc), 0.0)      # a whole field away (see the pipeline's particle loop)
     return False
 
 
