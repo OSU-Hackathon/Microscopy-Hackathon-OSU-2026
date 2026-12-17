@@ -26,6 +26,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import numpy as np
+from scipy import ndimage as ndi
+from autoscript_tem_microscope_client.enumerations import CameraType
 import torch
 
 import geometry as G
@@ -36,6 +38,10 @@ from vision import detect_particles, isolation, xcorr_shift
 
 SEARCH_MAG = 46000
 SEARCH_DF = -30e-6
+EU_DF = -50e-6
+FINAL_MAG = 660000
+# stage move -> specimen displacement (measured: +50 nm x -> (41, 0) nm, +50 nm y -> (-6, 37) nm; ~8 nm repeatability)
+MS = np.array([[0.82, -0.11], [0.0, 0.74]])
 SEARCH_DF2 = -15e-6
 SEARCH_EXP = 0.5
 CL = 0.46
@@ -85,9 +91,9 @@ def load_model():
     return _MODEL
 
 
-def predict_tilt(pattern1024):
+def predict_tilt(pattern1024, hint=None):
     net, dev = load_model()
-    b, centre = bin_and_centre(pattern1024)
+    b, centre = bin_and_centre(pattern1024, hint=hint)
     x = preprocess(b[None])[None] if False else preprocess(b)[None, None]
     with torch.no_grad():
         xs = torch.tensor(x, dtype=torch.float32, device=dev)
@@ -108,6 +114,21 @@ def predict_tilt(pattern1024):
                 preds.append(tt[0].numpy())
     P = np.array(preds)
     return np.median(P, 0), float(np.median(np.linalg.norm(P - np.median(P, 0), axis=1))), centre
+
+
+# Image <-> probe registration. Specimen features in a camera image sit at R(354 deg) (row, col) * px about the frame
+# centre, while the condensed probe seen on the Flucam/Ceta sits at (col, -row) * px. Measured once on the twin
+# (fit over 8+ particles, 5-9 nm residual; probe landing verified to ~1 nm) - a fixed instrument constant like the
+# pixel size. beam_pixel(p) is the Flucam pixel the probe must be steered to so that it hits what image pixel p shows.
+_IMG_ROT = math.radians(354.0)
+_R_IMG = np.array([[math.cos(_IMG_ROT), -math.sin(_IMG_ROT)], [math.sin(_IMG_ROT), math.cos(_IMG_ROT)]])
+_A_BEAM_INV = np.array([[0.0, -1.0], [1.0, 0.0]])          # inverse of (row, col) -> (col, -row)
+K_BEAM = _A_BEAM_INV @ _R_IMG
+
+
+def beam_pixel(p, n=512):
+    c = (n - 1) / 2.0
+    return c + K_BEAM @ (np.asarray(p, float) - c)
 
 
 class Solver:
@@ -155,7 +176,7 @@ class Solver:
             r = math.hypot(p["row"] - n / 2, p["col"] - n / 2)
             if r > 0.42 * n:
                 continue
-            score = p["score"] * min(1.0, iso / 50.0) * (1 - 0.5 * r / (0.5 * n))
+            score = p["score"] * min(1.0, iso / 30.0) ** 0.5 * (1 - 0.5 * r / (0.5 * n))
             cands.append((score, p, iso))
         if not cands:
             raise RuntimeError("no particle found")
@@ -198,35 +219,59 @@ class Solver:
 
         def walk(dl):
             S.tilt(a0, b0)
-            i0, px = self.search_image()
+            i0, px = self.search_image(EU_DF)
             S.tilt(a0 + dl, b0)
-            i1, _ = self.search_image()
+            i1, _ = self.search_image(EU_DF)
             S.tilt(a0, b0)
             s, peak = xcorr_shift(i1, i0)
-            return s, peak
+            return s, peak, px
+        # |g| is geometry: a height error z walks the image by z sin(delta) / pixel. Only the direction is learnt,
+        # from a large deliberate z step (a small one drowns in cross-correlation noise).
         dl = math.radians(schedule[0])
-        w1, pk = walk(dl)
-        step = 5e-6
+        w1, pk, px = walk(dl)
+        step = 20e-6
         z = S.pos.z
         S.move_z(z + step)
-        w2, pk2 = walk(dl)
-        g = (w2 - w1) / (step * math.sin(dl))
-        gn = float(g @ g)
-        if gn <= 0 or np.linalg.norm(w2 - w1) < 1.0:
-            self.note("height", error="no walk response", w1=w1, w2=w2)
+        w2, pk2, _ = walk(dl)
+        dw = w2 - w1
+        expect = step * math.sin(dl) / px
+        if np.linalg.norm(dw) < 0.3 * expect:
+            self.note("height", error="no walk response", w1=w1, w2=w2, expect_px=expect)
             S.move_z(z)
             return
+        ratio = np.linalg.norm(dw) / expect
+        if 0.5 < ratio < 2.0:                                # trust the measured gain when it is plausible
+            g = dw / (step * math.sin(dl))
+        else:
+            g = dw / np.linalg.norm(dw) / px                 # px per metre of z per unit sin(delta)
+        gn = float(g @ g)
         zerr = float(w2 @ g) / (gn * math.sin(dl))
-        self.note("height", delta_deg=schedule[0], walk_px=w2, g_px_per_um=g * 1e-6, z_err_um=zerr * 1e6)
+        self.note("height", delta_deg=schedule[0], walk_px=w2, dw_px=dw, expect_px=expect, z_err_um=zerr * 1e6)
         S.move_z(S.pos.z - zerr)
-        for d_deg in schedule[1:] + (schedule[-1],):
+        for d_deg in schedule[1:-1]:
             dl = math.radians(d_deg)
-            w, pk = walk(dl)
+            w, pk, _ = walk(dl)
             zerr = float(w @ g) / (gn * math.sin(dl))
             self.note("height", delta_deg=d_deg, walk_px=w, z_err_um=zerr * 1e6, peak=pk)
-            if np.linalg.norm(w) < tol_px and d_deg >= schedule[-1]:
-                break
             S.move_z(S.pos.z - zerr)
+        # final tilt: secant on the projected walk (the real walk-per-height differs from geometry by up to ~40%)
+        dl = math.radians(schedule[-1])
+        gh = g / math.sqrt(gn)
+        prev = None
+        for k in range(6):
+            w, pk, _ = walk(dl)
+            sproj, z = float(w @ gh), S.pos.z
+            dz = -sproj / (math.sqrt(gn) * math.sin(dl))        # proportional step
+            if prev is not None and abs(sproj - prev[0]) > 0.3 and abs(z - prev[1]) > 1e-9:
+                slope = (sproj - prev[0]) / (z - prev[1])
+                dz_sec = -sproj / slope
+                if dz_sec * dz > 0 and abs(dz_sec) < 3 * abs(dz) + 50e-9:
+                    dz = dz_sec
+            self.note("height", delta_deg=schedule[-1], walk_px=w, proj_px=sproj, dz_um=dz * 1e6, peak=pk)
+            if abs(sproj) < tol_px:
+                break
+            prev = (sproj, z)
+            S.move_z(z + dz)
         self.g_walk = g
 
     def place_probe(self, target_px):
@@ -237,8 +282,50 @@ class Solver:
         S.defocus = 0.0
         m.optics.spot_size_index = 9
         m.optics.intensity = float(self.v_cross)
-        r = self.B.centre(target=target_px, iters=4, tol_px=0.7)
+        r = self.B.centre(target=beam_pixel(target_px), iters=4, tol_px=0.7)
         return r
+
+    def bragg_scan(self, half=12e-9, step=4e-9, n=256, t=0.02):
+        """In diffraction, at the camera length set: step the probe over a small grid around where it is (beam shift
+        moves it 1:1 on the specimen) and measure the Bragg signal (counts outside the central disc / total) on the
+        Flucam. Over a crystal it is a plateau (~0.56 vs ~0.44 off it), so the probe goes to the plateau's centroid -
+        the particle-localisation error of the defocused search image is ~5-10 nm."""
+        S, m = self.S, self.m
+        bs0 = np.array(S.beam_shift, float)
+        offs = np.arange(-half, half + 1e-12, step)
+        sc = m.detectors.screen
+        sc.insert()
+        pts, vals = [], []
+        try:
+            for dy in offs:
+                for dx in offs:
+                    S.beam_shift = tuple(bs0 + [dx, dy])
+                    d = m.acquisition.acquire_camera_image(CameraType.FLUCAM, n, t).data.astype(float)
+                    d = np.clip(d - np.median(d), 0, None)
+                    tot = d.sum()
+                    if tot <= 0:
+                        continue
+                    N = d.shape[0]
+                    yy, xx = np.mgrid[0:N, 0:d.shape[1]]
+                    sm = ndi.gaussian_filter(d, 1.5)
+                    r0, c0 = np.unravel_index(np.argmax(sm), sm.shape)
+                    out = (yy - r0) ** 2 + (xx - c0) ** 2 > (0.06 * N) ** 2     # ~2.6 mrad at CL 460 mm
+                    pts.append((dx, dy)); vals.append(float(d[out].sum() / tot))
+        finally:
+            sc.retract()
+        pts, vals = np.array(pts), np.array(vals)
+        off = np.zeros(2)
+        self.scan_found = False
+        if len(vals):
+            bg, top = float(np.percentile(vals, 25)), float(vals.max())
+            if top - bg > 0.03:
+                self.scan_found = True
+                w = np.clip(vals - 0.5 * (bg + top), 0, None)
+                off = (pts * w[:, None]).sum(0) / w.sum()
+            self.note("bragg_scan", offset_nm=off * 1e9, bg=bg, top=top, n_on=int((vals > 0.5 * (bg + top)).sum()))
+        S.beam_shift = tuple(bs0 + off)
+        self.last_bs = bs0 + off
+        return off
 
     def nbd(self, target_px):
         """Safe nano-beam pattern on the target: camera length 460 mm (the CNN's 43.5 mrad field) unless the predicted
@@ -247,6 +334,11 @@ class Solver:
         self.place_probe(target_px)
         S.diffraction()
         try:
+            S.set_cl(0.46)
+            if np.linalg.norm(self.bragg_scan()) > 6e-9:
+                self.bragg_scan()
+            if self.scan_found:
+                self.bs_particle = np.array(S.beam_shift, float)
             for cl in (0.46, 0.59, 0.73, 0.93):
                 S.set_cl(cl)
                 rate, _, _ = S.predict_rate()
@@ -270,7 +362,9 @@ class Solver:
         for it in range(MAX_ITERS):
             target = self.to_focus(ref_pos, SEARCH_DF)
             pat = self.nbd(target)
-            t, spread, c = predict_tilt(pat)
+            t, spread, c = predict_tilt(pat, hint=getattr(self, "beam_hint", None))
+            if it == 0:
+                self.beam_hint = c                     # the direct beam does not move on the camera
             p = S.pos
             a, b = math.degrees(p.a), math.degrees(p.b)
             history.append((a, b, t.tolist()))
@@ -285,48 +379,106 @@ class Solver:
         self.particle_pos_df, self.particle_img = ref_pos, ref_img
         return history
 
-    def centre_particle(self):
-        """Stage move that puts the particle at the image centre (search mag), then at 190 kx."""
-        S = self.S
-        img, px = self.search_image()
-        pos, img = self.track(self.particle_img, self.particle_pos_df)
-        n = img.shape[0]
-        target = self.to_focus(pos, SEARCH_DF)
-        # stage -> image calibration (2 small moves)
-        if not hasattr(self, "M"):
-            base, _ = self.search_image()
-            cols = []
-            for d in ((60e-9, 0.0), (0.0, 60e-9)):
-                S.move_rel_xy(*d)
-                im, _ = self.search_image()
-                s, _ = xcorr_shift(im, base)
-                cols.append(s / 60e-9)
-                S.move_rel_xy(-d[0], -d[1])
-            self.M = np.column_stack(cols)                # px per metre of stage
-            self.note("stage calibration", M_px_per_um=self.M * 1e-6)
-        for _ in range(3):
-            err = np.array([(n - 1) / 2, (n - 1) / 2]) - target
-            if np.linalg.norm(err) < 1.0:
+    def centre_particle(self, tol=4e-9):
+        """Closed loop on the stage. The particle's specimen offset from the image centre is the beam-shift difference
+        between the probe on the particle (Bragg-scan centroid, ~1 nm) and the probe on the image centre (beam shift
+        moves the probe 1:1 on the specimen). Stage moves are only good to ~8 nm (scale ~0.8, small rotation, MS
+        below), so re-locate the particle with a Bragg scan after each move."""
+        S, m = self.S, self.m
+        if getattr(self, "bs_particle", None) is None:
+            self.note("centre", error="particle never located by the probe")
+            return
+        d = self.bs_particle - self.bs_c
+        for it in range(4):
+            self.note("centre", it=it, offset_nm=d * 1e9)
+            if np.linalg.norm(d) < tol:
                 break
-            dxy = np.linalg.solve(self.M, err)
-            S.move_rel_xy(*dxy)
-            pos, img = self.track(img, pos + err)
-            target = self.to_focus(pos, SEARCH_DF)
-            self.particle_img, self.particle_pos_df = img, pos
-        self.note("centred", offset_px=target - (n - 1) / 2)
+            mv = np.linalg.solve(MS, d)
+            p = S.pos
+            S.move_xy(p.x + mv[0], p.y + mv[1])
+            S.imaging()
+            S.set_mag(SEARCH_MAG)
+            S.defocus = 0.0
+            m.optics.spot_size_index = 9
+            m.optics.intensity = float(self.v_cross)
+            S.beam_shift = tuple(self.bs_c + d - MS @ mv)
+            S.diffraction()
+            try:
+                S.set_cl(0.46)
+                for half in (16e-9, 32e-9):
+                    off = self.bragg_scan(half=half, step=4e-9)
+                    if self.scan_found:
+                        break
+                if self.scan_found and np.linalg.norm(off) > 6e-9:
+                    self.bragg_scan()
+            finally:
+                S.imaging()
+                S.spread_beam()
+            if not self.scan_found:
+                self.note("centre", error="lost the particle")
+                break
+            d = self.last_bs - self.bs_c
+
+    def hr_beam(self, min_mean=30.0):
+        """Spot 3, intensity just above where the beam leaves the 660 kx field (the dose is >1000x below the damage
+        limit): enough counts for an HRTEM frame and for focusing."""
+        S, m = self.S, self.m
+        S.imaging()
+        S.set_mag(FINAL_MAG)
+        m.optics.spot_size_index = 3
+        for v in (0.50, 0.52, 0.55, 0.60, 0.75):
+            m.optics.intensity = v
+            d, _ = S.image(512, 0.1)
+            if float(np.mean(d)) > min_mean * 0.5:
+                break
+        self.note("hr_beam", intensity=v, mean=float(np.mean(d)))
+        return v
+
+    def _contrast(self, df, exposure=0.2):
+        self.S.defocus = df
+        d, _ = self.S.image(512, exposure)
+        d = ndi.gaussian_filter(d.astype(float), 1.0)
+        h = d - ndi.gaussian_filter(d, 10)
+        return float(h.std() / max(d.mean(), 1e-9))
+
+    def autofocus(self, span=4e-6, coarse=250e-9, fine=50e-9):
+        """Minimum-contrast focus at the final magnification (the weak-phase contrast vanishes at Gaussian focus):
+        coarse sweep, fine sweep, parabola through the lowest points. Returns the nominal defocus of Gaussian focus,
+        i.e. minus the residual height error."""
+        dfs = np.arange(-span, span + 1e-12, coarse)
+        c = np.array([self._contrast(f) for f in dfs])
+        d0 = float(dfs[np.argmin(c)])
+        dfs = np.arange(d0 - 6 * fine, d0 + 6 * fine + 1e-12, fine)
+        c = np.array([self._contrast(f) for f in dfs])
+        k = int(np.argmin(c))
+        lo, hi = max(0, k - 3), min(len(dfs), k + 4)
+        x, y = dfs[lo:hi], c[lo:hi]
+        best = float(dfs[k])
+        if len(x) >= 3:
+            A = np.polyfit((x - best) * 1e6, y, 2)
+            if A[0] > 0:
+                v = best - A[1] / (2 * A[0]) * 1e-6
+                if abs(v - best) <= 2 * fine:
+                    best = v
+        self.note("autofocus", gaussian_focus_nominal_nm=best * 1e9, c_min=float(c.min()))
+        return best
 
     def final_image(self):
         S = self.S
-        S.imaging()
-        S.spread_beam()
-        S.set_mag(660000)
-        S.defocus = SCHERZER
+        try:
+            self.hr_beam()
+            f0 = self.autofocus()
+        except Exception as ex:
+            self.note("autofocus", error=repr(ex))
+            S.imaging(); S.spread_beam(); S.set_mag(FINAL_MAG)
+            f0 = 0.0
+        S.defocus = f0 + SCHERZER
         img = S.ceta(1024, 0.5, check=False)
         a = img.data.astype(np.float32)
         p = S.pos
         path = self.out / ("%s_hrtem_a%.2f_b%.2f.npy" % (self.sample, math.degrees(p.a), math.degrees(p.b)))
         np.save(path, a)
-        self.note("hrtem", path=str(path), px_nm=img.metadata.binary_result.pixel_size.x * 1e9)
+        self.note("hrtem", path=str(path), px_nm=img.metadata.binary_result.pixel_size.x * 1e9, defocus_nominal_nm=(f0 + SCHERZER) * 1e9)
         return [str(path)]
 
     # ------------------------------------------------------------------ the run
@@ -336,15 +488,15 @@ class Solver:
         S.imaging()
         m.detectors.screen.retract()
         S.spread_beam()
+        self.eucentric()
         self.measure_tau()
         pos, img = self.find_particle()
         self.particle_pos_df, self.particle_img = pos, img
-        self.eucentric()
-        self.particle_pos_df, self.particle_img = self.track(self.particle_img, self.particle_pos_df)
-        self.measure_tau()
         self.B = BeamAligner(S, log=lambda *a: None)
         self.v_cross = self.B.condense()
         self.note("probe", intensity=self.v_cross, r_nm=self.B.probe_r_nm)
+        self.place_probe(np.array([255.5, 255.5]))
+        self.bs_c = np.array(S.beam_shift, float)      # beam shift that puts the probe on the image centre
         S.spread_beam()
         self.particle_pos_df, self.particle_img = self.track(self.particle_img, self.particle_pos_df)
         hist = self.zone_axis()

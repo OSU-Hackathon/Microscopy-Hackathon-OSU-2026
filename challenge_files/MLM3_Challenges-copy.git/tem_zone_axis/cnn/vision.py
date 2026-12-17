@@ -68,7 +68,7 @@ def detect_particles(img, px_m, size_nm=(6.0, 40.0), thresh=6.0):
     found.sort(reverse=True)
     out = []
     for sc, i, j, sz in found:
-        if all(math.hypot(i - o["row"], j - o["col"]) > max(3.0, 0.7 * o["size_px"]) for o in out):
+        if all(math.hypot(i - o["row"], j - o["col"]) > max(4.0, 1.3 * max(sz, o["size_px"])) for o in out):
             out.append({"row": i, "col": j, "score": sc, "size_px": sz})
     return out
 

@@ -82,7 +82,7 @@ def preprocess(counts128, bg=None):
     return x.numpy() if is_np else x
 
 
-def bin_and_centre(frame, n_out=N_PIX):
+def bin_and_centre(frame, n_out=N_PIX, hint=None, win=40):
     """A camera frame (any n x n, n a multiple of n_out) -> n_out x n_out counts centred on the transmitted beam
     (integer roll on the full-resolution frame, zero fill)."""
     from scipy.ndimage import gaussian_filter
@@ -90,7 +90,14 @@ def bin_and_centre(frame, n_out=N_PIX):
     n = f.shape[0]
     k = n // n_out
     sm = gaussian_filter(f, max(1.0, k / 2))
-    i, j = np.unravel_index(np.argmax(sm), sm.shape)
+    if hint is None:
+        i, j = np.unravel_index(np.argmax(sm), sm.shape)
+    else:                                             # near a zone axis Bragg spots rival the direct beam
+        hi, hj = int(hint[0]), int(hint[1])
+        r0, c0_ = max(0, hi - win), max(0, hj - win)
+        sub = sm[r0:hi + win + 1, c0_:hj + win + 1]
+        i, j = np.unravel_index(np.argmax(sub), sub.shape)
+        i, j = i + r0, j + c0_
     c0 = (n_out // 2) * k + k // 2                    # centre of binned pixel n_out // 2 (where the engine puts it)
     di, dj = c0 - i, c0 - j
     out = np.zeros_like(f)
