@@ -288,3 +288,78 @@ a final centring that read 4 nm on two looks 1.5 s apart; the same needle re-run
   aligned on one crystal while the scorer took the other (seed 31 retest, 299 mrad).
 - FeOx 0/5: found, centred (<= 0.04) and focused (6-9 nm) every time; the zone is 16-376 mrad off (one lattice
   model for a two-phase pattern). Needs a core-shell aware fit.
+
+## 12. Non-eucentric beta axis (commit e7421c3 + fine-height cap) and sweep 8
+
+The twin (EDMORE aaf8d5f) can put the beta-tilt axis `betaZ_um` above the alpha eucentric height
+(`--beta-z UM`; 0 is the default and the scoring setting). A beta tilt then moves the view by
+(zE - betaZ) sin(beta) and the focus by betaZ (1 - cos beta): at 10 um and 5 deg, 0.87 um and 38 nm.
+
+**What the pipeline does** (stage `2a_beta_axis`, right after the eucentric height):
+- 23 kx walk under a 0.5 deg beta tilt, then one sized to ~1/6 of the field (up to 3 deg): axis height
+  h = walk / d(sin beta). Below 0.6 um the axis counts as eucentric and nothing else changes.
+- Otherwise: stage move per unit sin(beta) that holds the view, checked once with it active and corrected by
+  what is left.
+- Beta tilts in diffraction: the beam shift follows the crystal (exact).
+- Beta tilts in imaging: the stage catches up, checked against a 23 kx picture before and after and corrected
+  once more (the stage makes 0.6-1.0 of each move).
+- Before the crystal's place is recorded: relocate. Before the final centring: a 94 kx recentre when the
+  pending catch-up is > 100 nm.
+- HRTEM: defocus set to Scherzer - betaZ (1 - cos beta).
+
+Axis height read on every betaZ = 10 run with a usable picture: 9.95-10.05 um (once 10.5). At betaZ = 0 it read
+0.01-0.18 um (compensation off).
+
+**Fine-height cap 400 -> 650 nm.** On Au seed 77 (betaZ = 10, twice) one 23 kx alpha walk correlated on a wrong
+feature (a constant ~21 nm shift) and left the specimen 0.42-0.44 um low (truth poller). The 330 kx fine height
+read it to 2.6 nm but did not apply it (cap 400 nm): focus error -439 nm, score 0. With 650 nm (a 113 nm walk in
+the 174 nm field) the re-run focused to -0.6 nm (score 0.510; 4.2 mrad, see Au below).
+
+**Sweep 8, betaZ = 0 (scoring setting).** App twin (7524): Au, MgO x2, needles; headless (7525, twin aaf8d5f):
+Ag, powder.
+
+| Sample | 11 | 27 | 31 | 42 | 77 | Mean | Scored | Mean time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Au_on_holey_carbon | 0 (59 mrad) | 0.622 | 0.513 | 0.526 | 0.803 | 0.493 | 4/5 | 204 |
+| MgO_cubes_on_lacey | 0.809 | 0.892 | 0.820 | 0.860 | 0.823 | 0.841 | 5/5 | 201 |
+| MgO_small_cubes | 0.866 | 0.853 | 0.804 | 0.834 | 0.828 | 0.837 | 5/5 | 217 |
+| needles_on_holey | 0.844 | 0 (204 mrad) | 0.885 | 0 (150 mrad) | 0.812 | 0.508 | 3/5 | 233 |
+| Ag_nanoprisms | 0.634 | 0 (103 mrad) | 0.746 | 0 (86 mrad) | 0.583 | 0.393 | 3/5 | 337 |
+| MgO_Au_ZnO_powder | 0.826 | 0.837 | 0.832 | 0.833 | 0.779 | 0.821 | 5/5 | 152 |
+
+Mean 0.682 over 30 (sweep 7, same samples: 0.744). No tracebacks. The beta code was inactive on all of these
+(axis eucentric); the losses are elsewhere:
+- **MgO, needles that scored, powder:** fit vs scorer 0.10-0.60 mrad (sweep 7: 0.25-1.64). Accuracy held.
+- **Au (4 of 5 lose):** the diffracting crystal sat 12-22 nm from the picked blob's centre (one particle
+  diameter): a touching neighbour was aligned, the scorer took the other (59 mrad on seed 11, 2.8-4.3 mrad on
+  27/31/42 where the neighbours are nearly co-oriented). Picks differ between sweeps (image noise); sweep 7 drew
+  single particles. Next accuracy step: reject a blob whose crystal sits > ~8 nm off its centre.
+- **Needles 27/42:** landed to 0.5-0.7 mrad on a high-index ZnO zone (index > 3, not scored); the index rescue's
+  two equal-cost orientation candidates (117.9/117.9, 131.3/131.3 mrad) were resolved the wrong way and it tilted
+  to an axis the scorer puts 150-204 mrad off. Next step: when the candidates tie, try both (two short tilts) and
+  keep the one whose pattern shows the predicted axis.
+- **Ag 27/42:** 27 gave up three particles (another particle / no lattice / cluster) and ran out of time; 42 found
+  no prism in any wide tile. Search-side, not beta.
+
+**betaZ = 10 (practice setting), headless, seeds 42 and 77**
+
+| Sample | 42 | 77 |
+|---|---|---|
+| Au_on_holey_carbon | 0.815 | 0 (focus -439 nm; 0.510 after the cap fix) |
+| MgO_cubes_on_lacey | 0 (75 mrad) | 0.706 |
+| MgO_small_cubes | 0.253 (6.9 mrad) | 0.731 |
+| needles_on_holey | 0 (43 mrad) | 0 (125 mrad) |
+| Ag_nanoprisms | 0 (not found) | 0 (not found, 0.34 of field) |
+| MgO_Au_ZnO_powder | 0.833 | 0.882 |
+
+6/12 scored as run (7/12 with the cap fix); old code at betaZ = 10 lost every crystal on the first beta tilt
+(Au seed 11: 41 mrad). Earlier dev runs: MgO 0.831/0.738, Au 0.732/0.730. Failures:
+- **MgO lacey 42:** during the zone-axis tilts (beta to -4.6 deg) the followed crystal drifted 37-41 nm from the
+  blob and the run ended on a neighbouring cube (57 blobs per tile). Catch-ups leave 10-100 nm; enough to lose a
+  crystal on a crowded support.
+- **Needles 77:** 23 kx pictures of this support were weak (q ~6); the beta walk was rejected, so no compensation.
+  Next step: measure the beta axis at 9.5 kx when 23 kx is weak.
+- **Needles 42:** beta handled (axis 9.99 um, all catch-ups fixed); all three needles failed the fit, as on
+  seed 5 at betaZ = 0.
+- **Ag 42/77:** not found / ended 0.34 of the field off after a catch-up; Ag's sparse prisms leave little to
+  re-find a lost one by.

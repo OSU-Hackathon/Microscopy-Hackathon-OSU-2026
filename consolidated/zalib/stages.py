@@ -694,13 +694,16 @@ def find_and_centre(sc: Scope, cal: Calib, attempts=3, mags=(94000, 200000), fin
 
 
 # ---------------------------------------------------------------- 4 fine height on the particle (SOP 17)
-def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure=0.3, q_min=8.0, z_max=400e-9,
+def fine_height(sc: Scope, cal: Calib, mag=330000, d_deg=5.0, size=512, exposure=0.3, q_min=8.0, z_max=650e-9,
                 apply=True):
     """Eucentric height (= focus) on the centred particle at high magnification, where a few nm of height show.
     Frames at alpha - d, + d, - d, + d: the walk between a pair is z x (sin(a + d) - sin(a - d)). The specimen
     settles after stage moves, so each of the two estimates takes the drift out with the frame at the same tilt on
     the other side of it. The correction (stage Z) is applied only when the two estimates agree and the walk is
-    along the direction a height error gives. Returns the height found (m) or None."""
+    along the direction a height error gives. Returns the height found (m) or None.
+    (consolidation) z_max 650 nm (was 400): a 23 kx walk that correlated on the wrong feature can leave the
+    specimen ~0.4 um off (Au seed 77, beta axis 10 um: 436 nm, read here to 2.6 nm and not applied); 650 nm is a
+    113 nm walk, still well inside the 174 nm field."""
     sc.set_mag(mag)
     M = cal.get(size)
     uy = M[:, 1] / np.linalg.norm(M[:, 1])
