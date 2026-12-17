@@ -363,3 +363,30 @@ Mean 0.682 over 30 (sweep 7, same samples: 0.744). No tracebacks. The beta code 
   seed 5 at betaZ = 0.
 - **Ag 42/77:** not found / ended 0.34 of the field off after a catch-up; Ag's sparse prisms leave little to
   re-find a lost one by.
+
+## 13. Zone naming: best match first (Au seed 11)
+
+Au seed 11 scored 0 on every run (4/4, 41-61 mrad) although the loop converged to ~1 mrad. Truth
+(`scripts_dev/truth_neighbours.py`, dev only): one 13.7 nm particle, centred to 3.7 nm, no neighbour; the beam sat on
+an axis the score does not count. The locked lattice (13.65 and 21.04 mrad, 108.9 deg) is Au 220 + 313 to 0.05 %:
+[334]. `index.zone_from_basis` took every reflection within 4 % and kept the lowest index: 220 + 024 (2.65 % off)
+named it [221], counted, so the high-index check passed and the run stopped.
+
+Now only matches within 1.5 points of the best one compete, the lowest index among them wins. The locked lengths
+are good to 0.02-1.2 % (sweeps 6-8). Over the 686 lattices locked in earlier runs, three decisions change (Au/Ag
+[221] -> [334]); the other 33 differences are equivalent labels of the same zone.
+
+| Au seed | 11 | 27 | 31 | 42 | 77 |
+|---|---|---|---|---|---|
+| Score | 0.833 | 0.868 | 0.806 | 0.583 | 0.850 |
+| mrad | 1.14 | 0.21 | 1.05 | 3.33 | 0.80 |
+
+Au 5/5, mean 0.788 (sweep 8: 4/5, 0.493). Seed 11: the rescue tilted 2.9 deg from [334] to [-2 2 3], 83 s. Seed 42
+is 3.2-3.3 mrad on both sweep 8 and here (that specimen; open).
+
+Ag (headless, unaffected by the change: no high-index check fired): 0.799, 0.757, 0.822, 0 (42), 0 (77). Both
+zeros are the search: a ~110 nm group at 23 kx re-measured at 46 kx as ~170 nm, contrast ~12 (< 15), rejected,
+until the search gives up (~200 s). Seed 42 fails this way every time; open.
+
+Correction to section 12: the "touching neighbour" reading of the Au losses does not hold. Blobs of 28-45 nm and
+crystals 11-27 nm off the blob centre appear on every Au run, the best ones included.

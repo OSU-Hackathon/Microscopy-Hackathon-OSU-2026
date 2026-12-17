@@ -514,7 +514,7 @@ def targets(hs, tilt_now, max_dev_rad=math.radians(25.0)):
     return out
 
 
-def zone_from_basis(L, basis_rad, lam_nm, tol_len=0.04, tol_ang=3.0):
+def zone_from_basis(L, basis_rad, lam_nm, tol_len=0.04, tol_ang=3.0, match_slack=0.015):
     """The zone axis [uvw] of a locked 2-D lattice (josh's reduced basis, two rows in rad from the lattice origin):
     the reflections of the phase matching both lengths and the angle, zone = h1 x h2 (direct-lattice indices),
     reduced. Returns (uvw, max |index|) with the lowest-index match, or None. Exact at a zone axis, no fit."""
@@ -525,7 +525,7 @@ def zone_from_basis(L, basis_rad, lam_nm, tol_len=0.04, tol_ang=3.0):
     ang = math.degrees(math.acos(np.clip(b[0] @ b[1] / (np.hypot(*b[0]) * np.hypot(*b[1])), -1, 1)))
     c1 = np.nonzero(np.abs(L.g - g1) < tol_len * g1)[0]
     c2 = np.nonzero(np.abs(L.g - g2) < tol_len * g2)[0]
-    best = None
+    cands = []
     for i in c1:
         a = np.degrees(np.arccos(np.clip(L.G[c2] @ L.G[i] / (L.g[c2] * L.g[i]), -1, 1)))
         for j in c2[np.abs(a - ang) < tol_ang]:
@@ -545,9 +545,17 @@ def zone_from_basis(L, basis_rad, lam_nm, tol_len=0.04, tol_ang=3.0):
                 if np.max(np.abs(cf - np.round(cf))) > 0.05:
                     continue
             k = int(np.max(np.abs(u)))
-            if best is None or k < best[1]:
-                best = (u.tolist(), k)
-    return best
+            e = max(abs(L.g[i] - g1) / g1, abs(L.g[j] - g2) / g2)
+            cands.append((u.tolist(), k, e))
+    if not cands:
+        return None
+    # (consolidation) the lowest index among the matches that fit about as well as the best one: the locked
+    # lengths are good to ~1 % (0.02-1.2 % on sweeps 6-8), and tol_len lets in a lower-index zone 2-4 % off. Au seed
+    # 11: 220 + 313 at 0.05 % ([334], not scored) was named [221] by 220 + 024 at 2.65 %; the run stopped 59 mrad
+    # from a scored axis
+    e0 = min(c[2] for c in cands)
+    best = min((c for c in cands if c[2] <= e0 + match_slack), key=lambda c: (c[1], c[2]))
+    return best[0], best[1]
 
 
 def orientations_from_basis(L, basis_rad, lam_nm, zone=None, max_mrad=15.0):
